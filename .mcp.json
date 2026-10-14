@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "aisolutionskc-tasks": {
+      "type": "http",
+      "url": "https://aisolutionskc.com/api/mcp/tasks",
+      "headers": {
+        "Authorization": "Bearer ${AISKC_TASKS_TOKEN}"
+      }
+    }
+  }
+}
