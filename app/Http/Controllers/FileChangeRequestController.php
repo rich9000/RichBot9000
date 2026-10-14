@@ -12,6 +12,8 @@ class FileChangeRequestController extends Controller
     // View pending file change requests
     public function index()
     {
+        abort_unless(\App\Services\Tools\CatalogAccess::isCatalogAdmin(auth()->user()), 403);
+
         $requests = FileChangeRequest::where('status', 'pending')->get();
         return response()->json($requests);
     }
@@ -19,6 +21,8 @@ class FileChangeRequestController extends Controller
     // Approve a file change request
     public function approve($id)
     {
+        abort_unless(\App\Services\Tools\CatalogAccess::isCatalogAdmin(auth()->user()), 403);
+
         $request = FileChangeRequest::findOrFail($id);
 
         try {
@@ -37,6 +41,8 @@ class FileChangeRequestController extends Controller
     // Reject a file change request
     public function reject($id)
     {
+        abort_unless(\App\Services\Tools\CatalogAccess::isCatalogAdmin(auth()->user()), 403);
+
         $request = FileChangeRequest::findOrFail($id);
         $request->update(['status' => 'rejected']);
         return response()->json(['success' => true, 'message' => 'File change rejected.']);

@@ -30,7 +30,7 @@ Report what you found. Fix only clear, small breakages that the tests cover. Lea
 
 ## Needs Rich (ask, don't do)
 
-- [ ] **Commit today's work** to its own branch. Nothing from 2026-10-13 is committed, and the checkout is on `cursor/crm-inbound-leads-b01b`, which already had many unrelated changes.
+- [x] **Committed** on branch `claude/checkpoint-2026-10-13` (not pushed): `02b4c25` holds the earlier uncommitted work plus shared files with 10-13 edits, and `704f55a` holds the files new on 10-13. DB backup: `/var/www/html/backups/db/richbot9000_db_2026-10-14_013634.sql.gz`. Next: decide whether to push and merge.
 - [ ] **Live test:** callback, then "switch to builder mode", then "list the phone menus".
 - [ ] **Live test:** open `/app/remote-richbot` on a device and ask "look out RichBot N".
 - [ ] **AI Solutions account (user 111) needs its own remote RichBot.** Phone Morgan acts as 111 and owns no devices.
@@ -42,6 +42,27 @@ Report what you found. Fix only clear, small breakages that the tests cover. Lea
 - [ ] **Delete the test skills** 14 "MCP skill test" and 16 "Test QA Skill".
 - [ ] **Optional:** publish attached skills on MCP servers as resources.
 - [ ] **Optional:** playbooks for Rich's repeat jobs (he'll name them).
+
+## Bug sweep 2026-10-14: still open
+
+Fixed on 10-14 (uncommitted):
+- the executor endpoint is admin-only
+- the file sandbox moved out of the app folder
+- file and code tools are admin-only
+- call start and text-to-speech need a login, with a TTS length cap
+- the request-approval and file-browser endpoints are admin-only
+- tokens are redacted from logs
+- ping host check, ffmpeg escaping, a null check in bare:server
+Tests are in `SecurityHardeningTest`.
+
+- [ ] **Restart bare:server** to load its log-redaction fix (ask Rich, check for live calls first).
+- [ ] **High: Twilio webhooks aren't signature-checked.** `twilio.verify` reads `services.twilio.auth_token`, which is commented out. Plan: point it at `services.twilio.token`, run log-only for a day of real calls, then enforce on `/api/conversation-path-call/*`, `/api/voice/*` and `/api/bare/call/conversation/*/handle`.
+- [ ] Audio file links (`/api/audio-files/{id}/serve`) are public with guessable ids. Twilio needs them, so switch to signed URLs.
+- [ ] `/api/bare/call/{id}/end` and `/status` need no login (they need a Twilio CallSid). The public survey page uses them.
+- [ ] `.env` on production has `APP_ENV=local` and `LOG_LEVEL=debug`. `laravel.log` is about 130 MB with personal data. Rotate or trim it, and consider `production`/`info`.
+- [ ] Open registration (`/api/register`). Intended?
+- [ ] The file sandbox (`storage/app/sandbox`) is shared by all admins.
+- [ ] Another worker is editing usage tracking (UsageContext and others, uncommitted). Don't commit their files with ours.
 
 ## Done on 2026-10-13 (for context)
 

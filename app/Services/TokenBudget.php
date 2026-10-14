@@ -69,12 +69,18 @@ class TokenBudget
 
         $userId = $userId ?: UsageContext::userId();
         if (! $userId) {
-            return;
+            throw new TokenBudgetExceeded(
+                self::emptySnapshot(),
+                'This AI call has no user, so it was refused.'
+            );
         }
 
         $user = User::query()->with('roles')->find($userId);
         if (! $user) {
-            return;
+            throw new TokenBudgetExceeded(
+                self::emptySnapshot(),
+                'This AI call has no user, so it was refused.'
+            );
         }
 
         $budget = self::withLockedBalance($userId, function (TokenBalance $balance) use ($user) {

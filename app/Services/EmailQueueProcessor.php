@@ -316,7 +316,7 @@ class EmailQueueProcessor
                 'external_id' => $item->external_id,
             ],
             'assistant_id' => $assistant->id,
-        ], null, ['kind' => 'queue', 'id' => $item->id]);
+        ], null, ['kind' => 'queue', 'id' => $item->id, 'queue_id' => $queue->id]);
         if (! ($result['success'] ?? false)) {
             return $this->finishPlaybookItem($queue, $item, null, $result['error'] ?? 'Playbook did not start.', true);
         }

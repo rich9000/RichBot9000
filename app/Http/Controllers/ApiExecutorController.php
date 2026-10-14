@@ -28,6 +28,11 @@ class ApiExecutorController extends Controller
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
+        // These executors read and write files and generate code in the app. Admins only.
+        if (! \App\Services\Tools\CatalogAccess::isCatalogAdmin($user)) {
+            return response()->json(['error' => 'Forbidden'], 403);
+        }
+
         // Step 2: Validate the executor and method
         $allowedExecutors = [
 
@@ -43,7 +48,7 @@ class ApiExecutorController extends Controller
         }
 
         $executorClass = $allowedExecutors[$executor];
-        $executorInstance = new $executorClass();
+        $executorInstance = new $executorClass($user);
 
         if (!method_exists($executorInstance, $method)) {
             return response()->json(['error' => 'Method not found'], 404);

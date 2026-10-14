@@ -361,7 +361,7 @@ class AudioController extends Controller
     {
         try {
             $request->validate([
-                'text' => 'required|string',
+                'text' => 'required|string|max:4096',
                 'voice' => 'sometimes|string|in:alloy,echo,fable,onyx,nova,shimmer',
                 'model' => 'sometimes|string|in:tts-1,tts-1-hd'
             ]);
@@ -394,6 +394,8 @@ class AudioController extends Controller
                 'filepath' => $filepath
             ]);
 
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Text to speech error: ' . $e->getMessage());
             return response()->json([
@@ -413,7 +415,7 @@ class AudioController extends Controller
     {
         try {
             $request->validate([
-                'text' => 'required|string',
+                'text' => 'required|string|max:4096',
                 'voice' => 'sometimes|string|in:alloy,echo,fable,onyx,nova,shimmer',
                 'model' => 'sometimes|string|in:tts-1,tts-1-hd'
             ]);
@@ -429,6 +431,8 @@ class AudioController extends Controller
                 ->header('Content-Type', 'audio/mpeg')
                 ->header('Content-Disposition', 'inline; filename="speech.mp3"');
 
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Text to speech streaming error: ' . $e->getMessage());
             return response()->json([

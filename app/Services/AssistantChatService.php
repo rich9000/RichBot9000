@@ -22,6 +22,7 @@ class AssistantChatService
         $assistant->loadMissing(['tools.parameters', 'successTool', 'model']);
 
         return UsageContext::using($user?->id, $conversation->id, function () use ($conversation, $assistant, $user, $stage) {
+        UsageContext::setAssistant((int) $assistant->id);
         $target = $this->resolveChatModel($assistant, $conversation);
         $openai = (new OpenAIAssistant())->forProvider($target['provider']);
         $payloadMessages = $this->buildMessages($conversation, $assistant, $stage);
@@ -77,6 +78,7 @@ class AssistantChatService
         $assistant->loadMissing(['tools.parameters', 'successTool', 'model']);
 
         return UsageContext::using($user?->id, $conversation->id, function () use ($conversation, $assistant, $user, $stage, $emit) {
+        UsageContext::setAssistant((int) $assistant->id);
         $target = $this->resolveChatModel($assistant, $conversation);
         $openai = (new OpenAIAssistant())->forProvider($target['provider']);
         $payloadMessages = $this->buildMessages($conversation, $assistant, $stage);
@@ -226,6 +228,7 @@ class AssistantChatService
 
     private function runNestedTurn(Conversation $conversation, Assistant $assistant, ?User $user, ?Stage $stage): void
     {
+        UsageContext::setAssistant((int) $assistant->id);
         $assistant->loadMissing(['tools.parameters', 'successTool', 'model']);
         $target = $this->resolveChatModel($assistant, $conversation);
         $openai = (new OpenAIAssistant())->forProvider($target['provider']);
@@ -268,6 +271,7 @@ class AssistantChatService
 
     private function runNestedStream(Conversation $conversation, Assistant $assistant, ?User $user, ?Stage $stage, callable $emit): void
     {
+        UsageContext::setAssistant((int) $assistant->id);
         $assistant->loadMissing(['tools.parameters', 'successTool', 'model']);
         $target = $this->resolveChatModel($assistant, $conversation);
         $openai = (new OpenAIAssistant())->forProvider($target['provider']);

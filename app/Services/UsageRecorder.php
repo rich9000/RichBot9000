@@ -27,9 +27,33 @@ class UsageRecorder
             $total = (int) $input + (int) $output;
         }
 
+        $conversationId = self::stringOrNull($fields['conversation_id'] ?? UsageContext::conversationId());
+        $assistantId = array_key_exists('assistant_id', $fields)
+            ? self::intOrNull($fields['assistant_id'])
+            : UsageContext::assistantId();
+        $subjectType = array_key_exists('subject_type', $fields)
+            ? UsageContext::subjectTypeOrNull($fields['subject_type'])
+            : UsageContext::subjectType();
+        $subjectId = array_key_exists('subject_id', $fields)
+            ? self::stringOrNull($fields['subject_id'])
+            : UsageContext::subjectId();
+        if ($conversationId && ($assistantId === null || $subjectType === null)) {
+            [$inferredAssistant, $inferredType, $inferredId] = UsageContext::infer($conversationId);
+            if ($assistantId === null) {
+                $assistantId = $inferredAssistant;
+            }
+            if ($subjectType === null) {
+                $subjectType = $inferredType;
+                $subjectId = $inferredId;
+            }
+        }
+
         $payload = [
             'user_id' => self::intOrNull($fields['user_id'] ?? UsageContext::userId()),
-            'conversation_id' => self::stringOrNull($fields['conversation_id'] ?? UsageContext::conversationId()),
+            'conversation_id' => $conversationId,
+            'assistant_id' => $assistantId,
+            'subject_type' => $subjectType,
+            'subject_id' => $subjectId,
             'provider' => (string) ($fields['provider'] ?? 'openai'),
             'model' => self::stringOrNull($fields['model'] ?? null),
             'kind' => $kind,

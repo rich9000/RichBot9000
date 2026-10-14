@@ -7,6 +7,10 @@ const props = defineProps({
     usage: { type: Object, default: null },
     stored: { type: Object, default: null },
     unattributed: { type: Object, default: null },
+    lifetime: { type: Object, default: null },
+    assistants: { type: Array, default: null },
+    subjects: { type: Array, default: null },
+    periodLabel: { type: String, default: '' },
     conversations: { type: Array, default: () => [] },
     users: { type: Array, default: () => [] },
     showUsers: { type: Boolean, default: false },
@@ -20,14 +24,21 @@ const byKind = computed(() => usage.value.by_kind || []);
 const byType = computed(() => usage.value.by_type || []);
 const byModel = computed(() => usage.value.by_model || []);
 const hasUsers = computed(() => props.showUsers && (props.users || []).length);
+const showAssistants = computed(() => Array.isArray(props.assistants));
+const showSubjects = computed(() => Array.isArray(props.subjects) && props.subjects.length > 0);
 </script>
 
 <template>
     <div class="rb-stats">
         <div class="rb-stat">
-            <span class="rb-muted">Billed tokens</span>
+            <span class="rb-muted">{{ periodLabel || 'Billed tokens' }}</span>
             <strong>{{ formatTokens(usage.tokens) }}</strong>
             <span class="rb-muted">{{ countLabel(usage.events, 'event') }}</span>
+        </div>
+        <div v-if="lifetime" class="rb-stat">
+            <span class="rb-muted">Lifetime</span>
+            <strong>{{ formatTokens(lifetime.tokens) }}</strong>
+            <span class="rb-muted">{{ countLabel(lifetime.events, 'event') }} all time</span>
         </div>
         <div class="rb-stat">
             <span class="rb-muted">Input / output</span>
@@ -105,6 +116,47 @@ const hasUsers = computed(() => props.showUsers && (props.users || []).length);
             </tbody>
         </table>
         <p v-else class="rb-empty">No models recorded yet.</p>
+    </section>
+
+    <section v-if="showAssistants" class="rb-card" style="margin-top:1rem">
+        <div class="rb-card-head"><h2>By assistant</h2></div>
+        <table v-if="assistants.length" class="rb-table">
+            <thead><tr><th>Assistant</th><th>Tokens</th><th>In / out</th><th>Audio</th><th>Images</th><th>Events</th></tr></thead>
+            <tbody>
+                <tr v-for="row in assistants" :key="row.assistant_id ?? 'none'">
+                    <td>
+                        <RouterLink v-if="row.assistant_id" :to="`/assistants/${row.assistant_id}`">
+                            <strong>{{ row.name }}</strong>
+                        </RouterLink>
+                        <strong v-else>{{ row.name }}</strong>
+                    </td>
+                    <td class="rb-nowrap">{{ formatTokens(row.tokens) }}</td>
+                    <td class="rb-nowrap">{{ formatTokens(row.input_tokens) }} / {{ formatTokens(row.output_tokens) }}</td>
+                    <td class="rb-nowrap">{{ formatAudioDuration(row.audio_ms) }}</td>
+                    <td>{{ row.images || 0 }}</td>
+                    <td>{{ row.events || 0 }}</td>
+                </tr>
+            </tbody>
+        </table>
+        <p v-else class="rb-empty">No assistant usage this month.</p>
+    </section>
+
+    <section v-if="showSubjects" class="rb-card" style="margin-top:1rem">
+        <div class="rb-card-head"><h2>By CronBot, queue, and playbook</h2></div>
+        <table class="rb-table">
+            <thead><tr><th>Subject</th><th>Kind</th><th>Tokens</th><th>In / out</th><th>Audio</th><th>Images</th><th>Events</th></tr></thead>
+            <tbody>
+                <tr v-for="row in subjects" :key="row.subject_type + ':' + row.subject_id">
+                    <td><strong>{{ row.name }}</strong></td>
+                    <td><span class="rb-pill">{{ row.subject_type }}</span></td>
+                    <td class="rb-nowrap">{{ formatTokens(row.tokens) }}</td>
+                    <td class="rb-nowrap">{{ formatTokens(row.input_tokens) }} / {{ formatTokens(row.output_tokens) }}</td>
+                    <td class="rb-nowrap">{{ formatAudioDuration(row.audio_ms) }}</td>
+                    <td>{{ row.images || 0 }}</td>
+                    <td>{{ row.events || 0 }}</td>
+                </tr>
+            </tbody>
+        </table>
     </section>
 
     <section v-if="showUsers" class="rb-card" style="margin-top:1rem">

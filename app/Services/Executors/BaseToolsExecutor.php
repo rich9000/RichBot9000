@@ -653,6 +653,11 @@ class BaseToolsExecutor
                 ];
             }
 
+            // A host starting with "-" would be read by ping as an option.
+            if (! is_string($host) || str_starts_with(ltrim($host), '-') || ! preg_match('/^[A-Za-z0-9.:\-]+$/', $host)) {
+                return ['success' => false, 'data' => null, 'error' => 'Invalid host'];
+            }
+
             // Sanitize host input
             $host = escapeshellarg($host);
             $count = max(1, min(10, (int)$count)); // Limit between 1-10

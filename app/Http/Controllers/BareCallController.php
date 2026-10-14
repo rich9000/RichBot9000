@@ -50,6 +50,11 @@ class BareCallController extends Controller
         ]);
 
         
+        if (! empty($validated['assistant_id'])
+            && ! app(\App\Services\RemoteRichbotAccess::class)->mayStartAssistant($request->user(), $validated['assistant_id'])) {
+            return response()->json(['message' => 'You are not allowed to use this assistant.'], 403);
+        }
+
         $conversation = Conversation::create([
             'id' => \Str::uuid(),
             'title' => 'Bare Call',

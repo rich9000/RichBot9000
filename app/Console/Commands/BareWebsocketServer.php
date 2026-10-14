@@ -238,19 +238,19 @@ class BareWebsocketServer extends Command
             }
 
             $user = $accessToken->tokenable;
-            Log::info('User authenticated successfully', [
-                'user_id' => $user->id,
-                'user_name' => $user->name
-            ]);
 
             if (!$user) {
                 Log::warning('Authentication failed', [
                     'fd' => $fd,
-                    'token' => $apiToken
+                    'token_present' => true,
                 ]);
                 $server->disconnect($fd, 1008, 'Authentication failed');
                 return;
             }
+            Log::info('User authenticated successfully', [
+                'user_id' => $user->id,
+                'user_name' => $user->name
+            ]);
         }
 
         $clientInfo = [

@@ -9,9 +9,9 @@ class TokenBudgetExceeded extends RuntimeException
     /**
      * @param  array<string, mixed>  $budget
      */
-    public function __construct(public array $budget = [])
+    public function __construct(public array $budget = [], ?string $message = null)
     {
-        parent::__construct('AI is paused. Buy a pack or ask an admin for a grant.');
+        parent::__construct($message ?: 'AI is paused. Buy a pack or ask an admin for a grant.');
     }
 
     /**

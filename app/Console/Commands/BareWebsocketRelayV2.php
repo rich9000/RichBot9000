@@ -769,6 +769,9 @@ class BareWebsocketRelayV2 extends Command
                         $this->user?->id ? (int) $this->user->id : null,
                         $this->conversation?->id,
                         function () use ($message) {
+                            if ($this->assistant?->id) {
+                                UsageContext::setAssistant((int) $this->assistant->id);
+                            }
                             UsageRecorder::recordRealtime(
                                 $message['response']['usage'] ?? null,
                                 $this->currentRealtimeModel(),

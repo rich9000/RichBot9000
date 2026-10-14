@@ -13,6 +13,10 @@ const error = ref('');
 const usage = ref(null);
 const stored = ref(null);
 const unattributed = ref(null);
+const lifetime = ref(null);
+const assistants = ref([]);
+const subjects = ref([]);
+const periodLabel = ref('This month');
 const conversations = ref([]);
 const users = ref([]);
 
@@ -21,6 +25,10 @@ async function load() {
     usage.value = data.usage || null;
     stored.value = data.conversation_tokens || null;
     unattributed.value = data.unattributed || null;
+    lifetime.value = data.lifetime || null;
+    assistants.value = Array.isArray(data.assistants) ? data.assistants : [];
+    subjects.value = Array.isArray(data.subjects) ? data.subjects : [];
+    periodLabel.value = data.period?.label || 'This month';
     conversations.value = data.conversations || [];
     users.value = data.users || [];
 }
@@ -42,7 +50,7 @@ function openConversation(row) {
     <div class="rb-header">
         <div>
             <h1>Usage</h1>
-            <p class="rb-muted">Site-wide billed usage from this app’s ledger. Per-user numbers are here; OpenAI org costs on the OpenAI page are a separate account reconcile.</p>
+            <p class="rb-muted">This month’s billed usage, grouped by assistant. Lifetime is the all-time total. OpenAI org costs on the OpenAI page are a separate account reconcile.</p>
         </div>
         <div class="rb-row-actions">
             <RouterLink class="rb-btn ghost" to="/admin/openai-status">OpenAI</RouterLink>
@@ -57,10 +65,14 @@ function openConversation(row) {
         :usage="usage"
         :stored="stored"
         :unattributed="unattributed"
+        :lifetime="lifetime"
+        :assistants="assistants"
+        :subjects="subjects"
+        :period-label="periodLabel"
         :conversations="conversations"
         :users="users"
         show-users
-        conversation-hint="Highest billed threads on the site."
+        conversation-hint="Highest billed threads this month."
         @open-conversation="openConversation"
     />
 </template>

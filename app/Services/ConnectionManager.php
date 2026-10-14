@@ -98,7 +98,7 @@ class ConnectionManager
             ]);
 
             $token = $this->extractToken($request->server['request_uri']);
-            Log::info('Token extracted', ['token' => $token]);
+            Log::info('Token extracted', ['token_present' => $token !== null && $token !== '']);
 
             $user = $this->authenticateUser($token);
             if (!$user) {
@@ -525,7 +525,7 @@ class ConnectionManager
         // Extract token from /app/{token} or /app/{token}/{assistant_id} format
         if (preg_match('/^\/app\/([^\/]+)(?:\/[^\/]+)?$/', $uri, $matches)) {
             $token = urldecode($matches[1]); // Decode the URL-encoded token
-            Log::info('Token extracted and decoded', ['token' => $token]);
+            Log::info('Token extracted and decoded', ['token_present' => $token !== null && $token !== '']);
             return $token;
         }
         

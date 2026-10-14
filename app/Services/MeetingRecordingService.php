@@ -85,7 +85,8 @@ class MeetingRecordingService
         if (! is_file($full)) {
             return;
         }
-        $text = $this->transcribeFile($full, 'gpt-4o-transcribe');
+        $recording = $chunk->recording()->with('meeting:id,user_id')->first();
+        $text = $this->transcribeForRecording($recording, $full, 'gpt-4o-transcribe');
         if ($text === '') {
             return;
         }
@@ -175,10 +176,19 @@ class MeetingRecordingService
         }
         $recording->status = 'transcribing';
         $recording->save();
-        $text = $this->transcribeFile($wav, 'whisper-1');
+        $text = $this->transcribeForRecording($recording, $wav, 'whisper-1');
         $recording->transcription = $text;
         $recording->status = $text === '' ? 'failed' : 'ready';
         $recording->save();
+    }
+
+    private function transcribeForRecording(?MeetingRecording $recording, string $path, string $model): string
+    {
+        $userId = $recording?->user_id ?: $recording?->meeting?->user_id;
+
+        return UsageContext::using($userId ? (int) $userId : null, null, function () use ($path, $model) {
+            return $this->transcribeFile($path, $model);
+        });
     }
 
     public function transcribeFile(string $path, string $model = 'gpt-4o-transcribe'): string

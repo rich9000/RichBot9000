@@ -25,9 +25,17 @@ class UsageController extends Controller
     {
         $this->ensureAdmin($request);
 
-        $data = $this->payload(null, true);
-        $data['users'] = UsageEvent::statsByUser();
-        $data['unattributed'] = UsageEvent::unattributedTotals();
+        $since = TokenBudget::currentPeriodStart();
+        $data = $this->payload(null, true, $since);
+        $data['period'] = [
+            'start' => $since,
+            'label' => 'This month',
+        ];
+        $data['lifetime'] = UsageEvent::siteTotals();
+        $data['assistants'] = UsageEvent::statsByAssistant($since);
+        $data['subjects'] = UsageEvent::statsBySubject($since);
+        $data['users'] = UsageEvent::statsByUser($since);
+        $data['unattributed'] = UsageEvent::unattributedTotals($since);
         $ids = array_values(array_filter(array_map(fn ($row) => $row['user_id'] ?? null, $data['users'])));
         $budgets = TokenBudget::snapshotsForUserIds($ids);
         $data['users'] = array_map(function ($row) use ($budgets) {
@@ -47,14 +55,14 @@ class UsageController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function payload(?int $userId, bool $site): array
+    private function payload(?int $userId, bool $site, ?string $since = null): array
     {
         $payload = [
-            'usage' => UsageEvent::breakdown($site ? null : $userId),
+            'usage' => UsageEvent::breakdown($site ? null : $userId, $since),
             'conversation_tokens' => $site
                 ? Conversation::tokenTotals()
                 : Conversation::tokenStatsForUser($userId),
-            'conversations' => UsageEvent::conversationRows($site ? null : $userId, $site ? 50 : 40),
+            'conversations' => UsageEvent::conversationRows($site ? null : $userId, $site ? 50 : 40, $since),
         ];
         if ($userId) {
             $payload['budget'] = TokenBudget::snapshot($userId);

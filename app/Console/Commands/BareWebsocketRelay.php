@@ -205,7 +205,7 @@ class BareWebsocketRelay extends Command
 
                 Log::info("[OPENAI RELAY] Connecting to OpenAI WebSocket");
 
-                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : null))) {
+                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : ($this->assistant?->user_id ? (int) $this->assistant->user_id : null)))) {
                     Log::warning('[OPENAI RELAY] Token budget depleted, skipping OpenAI', [
                         'room' => $this->room,
                     ]);
@@ -223,7 +223,7 @@ class BareWebsocketRelay extends Command
                         $loop->addPeriodicTimer(2, function() {
                             $timeSinceLastMessage = time() - $this->lastMessageTime;
                             if ($timeSinceLastMessage >= 60) {
-                                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : null))) {
+                                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : ($this->assistant?->user_id ? (int) $this->assistant->user_id : null)))) {
                                     return;
                                 }
                                 try {
@@ -764,9 +764,12 @@ class BareWebsocketRelay extends Command
 
                 case 'response.done':
                     UsageContext::using(
-                        $this->conversation?->user_id ? (int) $this->conversation->user_id : null,
+                        $this->conversation?->user_id ? (int) $this->conversation->user_id : ($this->assistant?->user_id ? (int) $this->assistant->user_id : null),
                         $this->conversation?->id,
                         function () use ($message) {
+                            if ($this->assistant?->id) {
+                                UsageContext::setAssistant((int) $this->assistant->id);
+                            }
                             UsageRecorder::recordRealtime(
                                 $message['response']['usage'] ?? null,
                                 'gpt-4o-mini-realtime-preview',

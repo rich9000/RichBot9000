@@ -10,6 +10,9 @@ class UsageEvent extends Model
     protected $fillable = [
         'user_id',
         'conversation_id',
+        'assistant_id',
+        'subject_type',
+        'subject_id',
         'provider',
         'model',
         'kind',
@@ -39,6 +42,11 @@ class UsageEvent extends Model
     public function conversation(): BelongsTo
     {
         return $this->belongsTo(Conversation::class);
+    }
+
+    public function assistant(): BelongsTo
+    {
+        return $this->belongsTo(Assistant::class);
     }
 
     /**
@@ -173,12 +181,13 @@ class UsageEvent extends Model
     /**
      * @return array{events: int, tokens: int, input_tokens: int, output_tokens: int, audio_ms: int, images: int, by_kind: array<int, array<string, mixed>>, by_type: array<int, array<string, mixed>>, by_model: array<int, array<string, mixed>>}
      */
-    public static function breakdown(?int $userId = null): array
+    public static function breakdown(?int $userId = null, ?string $since = null): array
     {
         $query = static::query();
         if ($userId) {
             $query->where('user_id', $userId);
         }
+        self::applySince($query, $since);
         $row = (clone $query)
             ->selectRaw('COUNT(*) as event_count, COALESCE(SUM(total_tokens), 0) as tokens, COALESCE(SUM(input_tokens), 0) as input_tokens, COALESCE(SUM(output_tokens), 0) as output_tokens, COALESCE(SUM(audio_ms), 0) as audio_ms, COALESCE(SUM(images), 0) as images')
             ->first();
@@ -191,7 +200,7 @@ class UsageEvent extends Model
             'audio_ms' => (int) ($row->audio_ms ?? 0),
             'images' => (int) ($row->images ?? 0),
             'by_kind' => self::groupMeters($query, 'kind', 'kind'),
-            'by_type' => self::byConversationType($userId),
+            'by_type' => self::byConversationType($userId, $since),
             'by_model' => self::groupMeters($query, "COALESCE(model, 'unknown')", 'model'),
         ];
     }
@@ -199,10 +208,13 @@ class UsageEvent extends Model
     /**
      * @return array<int, array{user_id: int|null, name: string, email: string|null, events: int, tokens: int, input_tokens: int, output_tokens: int, audio_ms: int, images: int}>
      */
-    public static function statsByUser(): array
+    public static function statsByUser(?string $since = null): array
     {
-        return static::query()
-            ->leftJoin('users', 'users.id', '=', 'usage_events.user_id')
+        $query = static::query()
+            ->leftJoin('users', 'users.id', '=', 'usage_events.user_id');
+        self::applySince($query, $since);
+
+        return $query
             ->selectRaw('usage_events.user_id, users.name as user_name, users.email as user_email, COUNT(*) as event_count, COALESCE(SUM(usage_events.total_tokens), 0) as tokens, COALESCE(SUM(usage_events.input_tokens), 0) as input_tokens, COALESCE(SUM(usage_events.output_tokens), 0) as output_tokens, COALESCE(SUM(usage_events.audio_ms), 0) as audio_ms, COALESCE(SUM(usage_events.images), 0) as images')
             ->groupBy('usage_events.user_id', 'users.name', 'users.email')
             ->orderByDesc('tokens')
@@ -229,13 +241,14 @@ class UsageEvent extends Model
     /**
      * @return array<int, array{id: string, title: string|null, type: string, status: string|null, tokens: int, audio_ms: int, images: int, events: int, updated_at: mixed}>
      */
-    public static function conversationRows(?int $userId = null, int $limit = 50): array
+    public static function conversationRows(?int $userId = null, int $limit = 50, ?string $since = null): array
     {
         $query = static::query()
             ->join('conversations', 'conversations.id', '=', 'usage_events.conversation_id');
         if ($userId) {
             $query->where('usage_events.user_id', $userId);
         }
+        self::applySince($query, $since);
 
         return $query
             ->selectRaw("conversations.id, conversations.title, COALESCE(conversations.type, 'chat') as conv_type, conversations.status, conversations.updated_at, COUNT(*) as event_count, COALESCE(SUM(usage_events.total_tokens), 0) as tokens, COALESCE(SUM(usage_events.audio_ms), 0) as audio_ms, COALESCE(SUM(usage_events.images), 0) as images")
@@ -263,10 +276,12 @@ class UsageEvent extends Model
     /**
      * @return array{events: int, tokens: int, audio_ms: int, images: int}
      */
-    public static function unattributedTotals(): array
+    public static function unattributedTotals(?string $since = null): array
     {
-        $row = static::query()
-            ->whereNull('user_id')
+        $query = static::query()
+            ->whereNull('user_id');
+        self::applySince($query, $since);
+        $row = $query
             ->selectRaw('COUNT(*) as event_count, COALESCE(SUM(total_tokens), 0) as tokens, COALESCE(SUM(audio_ms), 0) as audio_ms, COALESCE(SUM(images), 0) as images')
             ->first();
 
@@ -279,15 +294,115 @@ class UsageEvent extends Model
     }
 
     /**
-     * @return array<int, array{type: string, conversations: int, tokens: int, audio_ms: int, images: int}>
+     * @return array<int, array<string, mixed>>
      */
-    private static function byConversationType(?int $userId): array
+    public static function statsByAssistant(?string $since = null): array
+    {
+        $query = static::query()
+            ->leftJoin('assistants', 'assistants.id', '=', 'usage_events.assistant_id');
+        self::applySince($query, $since);
+
+        return $query
+            ->selectRaw('usage_events.assistant_id, assistants.name as assistant_name, COUNT(*) as event_count, COALESCE(SUM(usage_events.total_tokens), 0) as tokens, COALESCE(SUM(usage_events.input_tokens), 0) as input_tokens, COALESCE(SUM(usage_events.output_tokens), 0) as output_tokens, COALESCE(SUM(usage_events.audio_ms), 0) as audio_ms, COALESCE(SUM(usage_events.images), 0) as images')
+            ->groupBy('usage_events.assistant_id', 'assistants.name')
+            ->orderByDesc('tokens')
+            ->orderByDesc('audio_ms')
+            ->get()
+            ->map(function ($row) {
+                $id = $row->assistant_id !== null ? (int) $row->assistant_id : null;
+
+                return [
+                    'assistant_id' => $id,
+                    'name' => $id ? (string) ($row->assistant_name ?: 'Assistant '.$id) : 'No assistant',
+                    'events' => (int) $row->event_count,
+                    'tokens' => (int) $row->tokens,
+                    'input_tokens' => (int) $row->input_tokens,
+                    'output_tokens' => (int) $row->output_tokens,
+                    'audio_ms' => (int) $row->audio_ms,
+                    'images' => (int) $row->images,
+                ];
+            })
+            ->all();
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    public static function statsBySubject(?string $since = null): array
+    {
+        $query = static::query()
+            ->whereNotNull('subject_type')
+            ->whereNotNull('subject_id');
+        self::applySince($query, $since);
+        $rows = $query
+            ->selectRaw('subject_type, subject_id, COUNT(*) as event_count, COALESCE(SUM(total_tokens), 0) as tokens, COALESCE(SUM(input_tokens), 0) as input_tokens, COALESCE(SUM(output_tokens), 0) as output_tokens, COALESCE(SUM(audio_ms), 0) as audio_ms, COALESCE(SUM(images), 0) as images')
+            ->groupBy('subject_type', 'subject_id')
+            ->orderByDesc('tokens')
+            ->orderByDesc('audio_ms')
+            ->get();
+
+        $idsFor = function (string $type) use ($rows) {
+            return $rows->where('subject_type', $type)
+                ->pluck('subject_id')
+                ->map(fn ($id) => (int) $id)
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+        };
+        $cronbots = $idsFor('cronbot')
+            ? ScheduledCronbot::query()->whereIn('id', $idsFor('cronbot'))->pluck('name', 'id')
+            : collect();
+        $queues = $idsFor('queue')
+            ? Queue::query()->whereIn('id', $idsFor('queue'))->pluck('name', 'id')
+            : collect();
+        $playbooks = $idsFor('playbook')
+            ? AiPlaybook::query()->whereIn('id', $idsFor('playbook'))->pluck('name', 'id')
+            : collect();
+
+        return $rows->map(function ($row) use ($cronbots, $queues, $playbooks) {
+            $type = (string) $row->subject_type;
+            $id = (string) $row->subject_id;
+            $lookup = match ($type) {
+                'cronbot' => $cronbots,
+                'queue' => $queues,
+                'playbook' => $playbooks,
+                default => collect(),
+            };
+            $name = (string) ($lookup[$id] ?? $lookup[(int) $id] ?? '');
+            if ($name === '') {
+                $name = ucfirst($type).' '.$id;
+            }
+
+            return [
+                'subject_type' => $type,
+                'subject_id' => $id,
+                'name' => $name,
+                'events' => (int) $row->event_count,
+                'tokens' => (int) $row->tokens,
+                'input_tokens' => (int) $row->input_tokens,
+                'output_tokens' => (int) $row->output_tokens,
+                'audio_ms' => (int) $row->audio_ms,
+                'images' => (int) $row->images,
+            ];
+        })->all();
+    }
+
+    private static function applySince($query, ?string $since): void
+    {
+        if ($since) {
+            $query->where('usage_events.created_at', '>=', $since.' 00:00:00');
+        }
+    }
+
+    private static function byConversationType(?int $userId, ?string $since = null): array
     {
         $query = static::query()
             ->leftJoin('conversations', 'conversations.id', '=', 'usage_events.conversation_id');
         if ($userId) {
             $query->where('usage_events.user_id', $userId);
         }
+        self::applySince($query, $since);
 
         return $query
             ->selectRaw("COALESCE(conversations.type, 'unassigned') as conv_type, COUNT(DISTINCT conversations.id) as conversation_count, COALESCE(SUM(usage_events.total_tokens), 0) as tokens, COALESCE(SUM(usage_events.audio_ms), 0) as audio_ms, COALESCE(SUM(usage_events.images), 0) as images")

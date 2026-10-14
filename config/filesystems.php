@@ -38,7 +38,8 @@ return [
 
         'richbot_sandbox' => [
             'driver' => 'local',
-            'root' => env('RICHBOT_SANDBOX_PATH', '/var/www/html/richbot9000.com'),
+            // Never the app folder: these tools could read .env or overwrite code.
+            'root' => env('RICHBOT_SANDBOX_PATH', storage_path('app/sandbox')),
             'throw' => false,
             'links' => 'skip',
         ],

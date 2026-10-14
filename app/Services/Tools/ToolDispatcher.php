@@ -62,6 +62,14 @@ use RuntimeException;
 
 class ToolDispatcher
 {
+    /** File and code-generation methods on ToolExecutor and CodingExecutor. */
+    public const ADMIN_ONLY_METHODS = [
+        'read_file', 'write_file', 'put_text', 'delete_file', 'list_files', 'list_folders',
+        'create_directory', 'delete_directory', 'move_file', 'copy_file', 'search_files',
+        'create_migration', 'create_model', 'create_controller', 'create_api_routes',
+        'create_frontend_component', 'create_test', 'create_project_skeleton',
+    ];
+
     /**
      * @return array<int, class-string>
      */
@@ -271,6 +279,13 @@ class ToolDispatcher
 
         if ($executor === null) {
             throw new RuntimeException("Tool method '{$methodName}' not found in any executor.");
+        }
+
+        // File and code-writing tools touch the server's files. Admins only, whoever attached them.
+        if (in_array($executorClass, [\App\Services\ToolExecutor::class, \App\Services\CodingExecutor::class], true)
+            && in_array($phpMethod, self::ADMIN_ONLY_METHODS, true)
+            && ! CatalogAccess::isCatalogAdmin($user)) {
+            throw new RuntimeException('Only admins can use this tool.');
         }
 
         if (method_exists($executor, 'setConversation') && $conversation) {

@@ -349,7 +349,7 @@ class AudioManagerController extends Controller
             
             // Convert to G.711 µ-law using FFmpeg
             $outputPath = $outputDir . '/' . uniqid() . '.wav';
-            $command = "ffmpeg -i {$inputPath} -ar 8000 -ac 1 -acodec pcm_mulaw -f wav {$outputPath} 2>&1";
+            $command = 'ffmpeg -i '.escapeshellarg($inputPath).' -ar 8000 -ac 1 -acodec pcm_mulaw -f wav '.escapeshellarg($outputPath).' 2>&1';
             
             \Log::info('Executing FFmpeg command', ['command' => $command]);
             

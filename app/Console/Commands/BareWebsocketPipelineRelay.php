@@ -151,7 +151,7 @@ class BareWebsocketPipelineRelay extends Command
 
                 Log::info("[PIPELINE RELAY] Connecting to OpenAI WebSocket");
 
-                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : null))) {
+                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : ($this->currentAssistant?->user_id ? (int) $this->currentAssistant->user_id : null)))) {
                     Log::warning('[PIPELINE RELAY] Token budget depleted, skipping OpenAI', [
                         'room' => $this->room,
                     ]);
@@ -423,9 +423,12 @@ class BareWebsocketPipelineRelay extends Command
 
                 case 'response.done':
                     UsageContext::using(
-                        $this->conversation?->user_id ? (int) $this->conversation->user_id : null,
+                        $this->conversation?->user_id ? (int) $this->conversation->user_id : ($this->currentAssistant?->user_id ? (int) $this->currentAssistant->user_id : null),
                         $this->conversation?->id,
                         function () use ($message) {
+                            if ($this->currentAssistant?->id) {
+                                UsageContext::setAssistant((int) $this->currentAssistant->id);
+                            }
                             UsageRecorder::recordRealtime(
                                 $message['response']['usage'] ?? null,
                                 'gpt-4o-mini-realtime-preview',

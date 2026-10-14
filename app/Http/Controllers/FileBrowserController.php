@@ -31,6 +31,9 @@ class FileBrowserController extends Controller
 
     public function browse(Request $request)
     {
+        // Lists everything under storage/app (backups, device camera frames). Admins only.
+        abort_unless(\App\Services\Tools\CatalogAccess::isCatalogAdmin(auth()->user()), 403);
+
         $path = $request->query('path', '/');
         $path = ltrim($path, '/');
         if (SafeRelativePath::blocked($path)) {

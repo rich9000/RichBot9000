@@ -793,8 +793,9 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 // Text to Speech Routes
-Route::post('/text-to-speech', [AudioController::class, 'textToSpeech']);
-Route::post('/text-to-speech/stream', [AudioController::class, 'streamTextToSpeech']);
+// Text to speech spends OpenAI credit, so it needs a signed-in user.
+Route::post('/text-to-speech', [AudioController::class, 'textToSpeech'])->middleware(['auth:sanctum', 'throttle:60,1']);
+Route::post('/text-to-speech/stream', [AudioController::class, 'streamTextToSpeech'])->middleware(['auth:sanctum', 'throttle:60,1']);
 
 Route::middleware('auth:sanctum')->group(function () {
     // Bulk campaign operations
@@ -957,7 +958,8 @@ Route::middleware('auth:sanctum')->prefix('openai/images')->group(function () {
 
 // Bare Call Routes
 Route::prefix('bare/call')->group(function () {
-    Route::post('/start', [App\Http\Controllers\BareCallController::class, 'startCall']);
+    // Placing a call costs money and picks an assistant, so it needs a signed-in user.
+    Route::post('/start', [App\Http\Controllers\BareCallController::class, 'startCall'])->middleware('auth:sanctum');
     Route::post('/{callId}/end', [App\Http\Controllers\BareCallController::class, 'endCall']);
     Route::get('/{callId}/status', [App\Http\Controllers\BareCallController::class, 'getCallStatus']);
     Route::post('/conversation/{conversationId}/handle', [App\Http\Controllers\BareCallController::class, 'handleCall']);

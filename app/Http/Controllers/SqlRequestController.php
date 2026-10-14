@@ -8,12 +8,16 @@ class SqlRequestController extends Controller
 {
     public function index()
     {
+        abort_unless(\App\Services\Tools\CatalogAccess::isCatalogAdmin(auth()->user()), 403);
+
         $requests = SqlRequest::where('status', 'pending')->get();
         return response()->json($requests);
     }
 
     public function approve($id)
     {
+        abort_unless(\App\Services\Tools\CatalogAccess::isCatalogAdmin(auth()->user()), 403);
+
         $request = SqlRequest::findOrFail($id);
         $request->update(['status' => 'approved']);
 
@@ -22,6 +26,8 @@ class SqlRequestController extends Controller
 
     public function reject($id)
     {
+        abort_unless(\App\Services\Tools\CatalogAccess::isCatalogAdmin(auth()->user()), 403);
+
         $request = SqlRequest::findOrFail($id);
         $request->update(['status' => 'rejected']);
 

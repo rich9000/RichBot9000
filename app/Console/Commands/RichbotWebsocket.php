@@ -465,7 +465,7 @@ Log::info("Twilio relay process started", [
                 // Authenticate user
                 $token = $this->connectionManager->extractToken($request->server['request_uri']);
 
-                Log::info("Extracted token", ['token' => $token]);
+                Log::info("Extracted token", ['token_present' => ! empty($token)]);
 
                 $assistantId = $this->connectionManager->extractAssistantId($request->server['request_uri']);
 
