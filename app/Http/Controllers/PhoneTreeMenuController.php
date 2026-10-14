@@ -23,9 +23,16 @@ class PhoneTreeMenuController extends Controller
         ]);
     }
 
-    public function store(Request $request)
+    public function store(Request $request, PhoneTree $phoneTree)
     {
-        $validator = Validator::make($request->all(), [
+        $payload = $request->all();
+        $payload['phone_tree_id'] = $phoneTree->id;
+        $payload['max_retries'] = $payload['max_retries'] ?? 3;
+        $payload['timeout_seconds'] = $payload['timeout_seconds'] ?? 5;
+        $payload['order'] = $payload['order'] ?? ($phoneTree->menus()->count());
+        $payload['prompt_message'] = $payload['prompt_message'] ?: ($payload['welcome_message'] ?? 'Please make a selection.');
+
+        $validator = Validator::make($payload, [
             'phone_tree_id' => 'required|exists:phone_trees,id',
             'parent_menu_id' => 'nullable|exists:phone_tree_menus,id',
             'name' => 'required|string|max:255',
@@ -49,7 +56,8 @@ class PhoneTreeMenuController extends Controller
             'websocket_fail_menu_id' => 'nullable|exists:phone_tree_menus,id',
             'script_id' => 'nullable|exists:phone_tree_scripts,id',
             'assistant_id' => 'nullable|exists:assistants,id',
-            'pipeline_id' => 'nullable|string'
+            'pipeline_id' => 'nullable|string',
+            'speak_options' => 'boolean',
         ]);
 
         if ($validator->fails()) {
@@ -114,9 +122,9 @@ class PhoneTreeMenuController extends Controller
             'prompt_message' => 'nullable|string',
             'timeout_message' => 'nullable|string',
             'invalid_input_message' => 'nullable|string',
-            'max_retries' => 'required|integer|min:1',
-            'timeout_seconds' => 'required|integer|min:1',
-            'order' => 'required|integer|min:0',
+            'max_retries' => 'nullable|integer|min:1',
+            'timeout_seconds' => 'nullable|integer|min:1',
+            'order' => 'nullable|integer|min:0',
             'is_active' => 'boolean',
             'welcome_audio_id' => 'nullable|exists:audio_files,id',
             'welcome_message' => 'nullable|string',
@@ -130,7 +138,8 @@ class PhoneTreeMenuController extends Controller
             'websocket_fail_menu_id' => 'nullable|exists:phone_tree_menus,id',
             'script_id' => 'nullable|exists:phone_tree_scripts,id',
             'assistant_id' => 'nullable|exists:assistants,id',
-            'pipeline_id' => 'nullable|exists:pipelines,id'
+            'pipeline_id' => 'nullable|exists:pipelines,id',
+            'speak_options' => 'boolean',
         ]);
 
         if ($validator->fails()) {

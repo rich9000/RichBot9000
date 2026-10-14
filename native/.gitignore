@@ -1,0 +1,12 @@
+node_modules
+android/app/build
+android/app/.cxx
+android/build
+android/.gradle
+android/local.properties
+android/captures
+*.apk
+*.aab
+*.iml
+.idea
+.DS_Store

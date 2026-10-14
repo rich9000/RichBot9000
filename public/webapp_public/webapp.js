@@ -212,13 +212,6 @@ const menuConfig = {
                             roles: ['admin']
                         },
                         {
-                            label: 'Phone Tree',
-                            icon: 'fas fa-phone',
-                            view: 'webapp.phone-tree._index',
-                            section: 'phone-tree-section',
-                            roles: ['phone_tree_user', 'phone_tree_admin', 'admin']
-                        },
-                        {
                             label: 'Audio Manager',
                             icon: 'fas fa-music',
                             view: 'webapp.audio._index',
@@ -959,8 +952,12 @@ const showSection = (sectionId) => {
 
     console.log('showing section ', sectionId);
 
-    // Show the targeted section
-    document.getElementById(sectionId).classList.remove('hidden');
+    const sectionEl = document.getElementById(sectionId);
+    if (!sectionEl) {
+        console.warn('Section not found:', sectionId);
+        return;
+    }
+    sectionEl.classList.remove('hidden');
 
     // Remove 'active' class from all nav links and dropdown items
     document.querySelectorAll('.nav-link, .dropdown-item').forEach(link => {
@@ -1129,180 +1126,92 @@ function loadAllData() {
         .catch(error => console.error('Error loading data:', error));
 }
 
-function createAndLoadSection(view, targetId = 'dynamic_content_section',desc = 'dynamic_section_desc', force_reload = false){
-
-    const method = 'GET';
-    const url = `/api/content/${view}`;
-
-    console.log(view, targetId);
-
-    // Check if the target element exists, if not, create it
-    let targetElement = document.getElementById(targetId);
-
-    console.log(targetElement);
-
-    const headers = {
-        'Accept': 'application/json',
-        'Authorization': 'Bearer ' + appState.apiToken,
-        'Content-Type': 'application/json'
-    };
-
-    const options = {
-        method: method,
-        headers: headers,
-    };
-
-    // If the method is POST, PUT, or PATCH, we add the body to the request
-    if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
-        options.body = JSON.stringify(data);
+function renderLiveSessionDock() {
+    const dock = document.getElementById('live-session-dock');
+    if (!dock) {
+        return;
     }
-
-    fetch(url, options)
-        .then(response => {
-            if (!response.ok) {
-                // Convert non-2xx HTTP responses into errors
-                return response.json().then(errorData => {
-                    reject(errorData);
-                });
-            }
-            return response.json();
-        })
-        .then(data => {
-
-            //alert(data);
-
-
-            console.log('response data',data);
-
-
-
-            if(targetElement){
-
-                targetElement.remove();
-
-            }
-            targetElement = document.createElement('div');
-            targetElement.id = targetId;
-            targetElement.classList.add('content-section');
-
-
-            targetElement.innerHTML = data.content;
-
-            document.getElementById('main-container').appendChild(targetElement);
-
-            showSection(targetId);
-
-            extractAndInjectScripts(data.content);
-
-            // Minimize header/footer for certain sections
-            if (targetId === 'assistants-prompt-section') {
-                toggleHeaderFooter(true); // Expand for default section
-            } else {
-                toggleHeaderFooter(false); // Minimize for other sections
-            }
-
-
-        })
-        .catch(error => {
-
-        });
-
-    // Remove active class from all section showers
-    document.querySelectorAll('.nav-section-toggler','nav-section-shower').forEach(link => {
-        link.classList.remove('active');
-    });
-
-
-    function createAndLoadSectionOld(view, targetId = 'dynamic_content_section',force_reload = false){
-
-        const method = 'GET';
-        const url = `/api/content/${view}`;
-
-        console.log(view, targetId);
-
-        // Check if the target element exists, if not, create it
-        let targetElement = document.getElementById(targetId);
-
-        console.log(targetElement);
-
-        const headers = {
-            'Accept': 'application/json',
-            'Authorization': 'Bearer ' + appState.apiToken,
-            'Content-Type': 'application/json'
-        };
-
-        const options = {
-            method: method,
-            headers: headers,
-        };
-
-
-        // If the target element exists and no forced reload, just show the existing section
-        if (targetElement && !force_reload) {
-            showSection(targetId);
-            return;
-        }
-
-        console.log('about to fetch');
-
-
-
-        fetch(url, options)
-            .then(response => {
-                if (!response.ok) {
-                    // Convert non-2xx HTTP responses into errors
-                    return response.json().then(errorData => {
-                        reject(errorData);
-                    });
-                }
-                return response.json();
-            })
-            .then(data => {
-
-                //alert(data);
-
-                console.log('response data',data);
-
-                if(targetElement){
-                    targetElement.remove();
-                }
-
-                targetElement = document.createElement('div');
-                targetElement.id = targetId;
-                targetElement.classList.add('content-section');
-
-
-                targetElement.innerHTML = data.content;
-                document.getElementById('main-container').appendChild(targetElement);
-                showSection(targetId);
-
-                extractAndInjectScripts(data.content);
-
-            })
-            .catch(error => {
-                console.error("Error loading section:", error);
-            });
-
-        // Remove active class from all section showers
-        document.querySelectorAll('.nav-section-toggler','nav-section-shower').forEach(link => {
-            link.classList.remove('active');
-        });
-
-
-
-
+    const session = window.liveSession;
+    if (!session) {
+        dock.classList.add('hidden');
+        dock.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('has-live-session-dock');
+        return;
     }
-
-
+    const labelEl = document.getElementById('live-session-label');
+    const statusEl = document.getElementById('live-session-status');
+    if (labelEl) {
+        labelEl.textContent = session.label || (session.type === 'call' ? 'Call in progress' : 'Chat in progress');
+    }
+    if (statusEl) {
+        const connected = Boolean(window.richbotClient && window.richbotClient.isConnected);
+        statusEl.textContent = session.type === 'call'
+            ? (session.status || 'In progress')
+            : (connected ? 'Connected' : 'Active');
+    }
+    dock.classList.remove('hidden');
+    dock.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('has-live-session-dock');
 }
 
+function registerLiveSession(session) {
+    window.liveSession = {
+        type: session.type || 'chat',
+        sectionId: session.sectionId,
+        label: session.label || 'Live session',
+        status: session.status || '',
+        onHangup: typeof session.onHangup === 'function' ? session.onHangup : null,
+    };
+    renderLiveSessionDock();
+}
 
+function clearLiveSession() {
+    const onHangup = window.liveSession && window.liveSession.onHangup;
+    if (window.richbotClient) {
+        try {
+            window.richbotClient.disconnect();
+        } catch (e) {
+            console.warn('Error disconnecting live session client', e);
+        }
+        window.richbotClient = null;
+    }
+    window.liveSession = null;
+    renderLiveSessionDock();
+    if (typeof onHangup === 'function') {
+        try {
+            onHangup();
+        } catch (e) {
+            console.warn('Error in live session onHangup', e);
+        }
+    }
+}
 
+function loadOrShowSection(view, targetId, forceReload = false) {
+    const existing = document.getElementById(targetId);
+    if (existing && !forceReload) {
+        showSection(targetId);
+        return Promise.resolve({ reused: true });
+    }
 
+    return ajaxRequest(`/api/content/${view}`).then(data => {
+        let targetElement = document.getElementById(targetId);
+        if (targetElement) {
+            targetElement.remove();
+        }
+        targetElement = document.createElement('div');
+        targetElement.id = targetId;
+        targetElement.classList.add('content-section');
+        targetElement.innerHTML = data.content;
+        document.getElementById('main-container').appendChild(targetElement);
+        showSection(targetId);
+        extractAndInjectScripts(data.content);
+        return data;
+    });
+}
 
-
-
-
+function createAndLoadSection(view, targetId = 'dynamic_content_section', desc = 'dynamic_section_desc', force_reload = false) {
+    return loadOrShowSection(view, targetId, force_reload);
+}
 
 function setupMenuForRoles(roles = []) {
     const roleNames = (roles || []).map(role => role.name.toLowerCase());
@@ -1438,43 +1347,42 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Event listener for dynamic content loading and section showing
     document.addEventListener('click', function(e) {
-        // Check if the clicked element is a nav-content-loader
-        if (e.target.classList.contains('nav-content-loader')) {
-            e.preventDefault();
-            const view = e.target.getAttribute('data-view');
-            const targetId = e.target.getAttribute('data-section') || 'dynamic_content_section';
+        const loader = e.target.closest('.nav-content-loader');
+        if (!loader) {
+            return;
+        }
+        e.preventDefault();
+        const view = loader.getAttribute('data-view');
+        const targetId = loader.getAttribute('data-section') || 'dynamic_content_section';
+        const forceReload = e.shiftKey;
 
-            // Check if the target element exists, if not, create it
-            let targetElement = document.getElementById(targetId);
-            
-            ajaxRequest(`/api/content/${view}`)
-                .then(data => {
-                    if(targetElement) {
-                        targetElement.remove();
-                    }
-                    targetElement = document.createElement('div');
-                    targetElement.id = targetId;
-                    targetElement.classList.add('content-section');
-
-                    targetElement.innerHTML = data.content;
-                    document.getElementById('main-container').appendChild(targetElement);
-                    showSection(targetId);
-
-                    extractAndInjectScripts(data.content);
-                })
-                .catch(error => {
-                    console.error('Error loading content:', error);
-                    showAlert('Error loading content. Please try again.', 'danger');
-                });
-
-            // Remove active class from all section showers
-            document.querySelectorAll('.nav-section-toggler, .nav-section-shower').forEach(link => {
-                link.classList.remove('active');
+        loadOrShowSection(view, targetId, forceReload)
+            .catch(error => {
+                console.error('Error loading content:', error);
+                showAlert('Error loading content. Please try again.', 'danger');
             });
 
-            e.target.classList.add('active');
-        }
+        document.querySelectorAll('.nav-section-toggler, .nav-section-shower').forEach(link => {
+            link.classList.remove('active');
+        });
+        loader.classList.add('active');
     });
+
+    const liveOpen = document.getElementById('live-session-open');
+    const liveHangup = document.getElementById('live-session-hangup');
+    if (liveOpen) {
+        liveOpen.addEventListener('click', function() {
+            if (window.liveSession && window.liveSession.sectionId) {
+                showSection(window.liveSession.sectionId);
+            }
+        });
+    }
+    if (liveHangup) {
+        liveHangup.addEventListener('click', function() {
+            clearLiveSession();
+        });
+    }
+    renderLiveSessionDock();
 
     // Event Listeners for section toggling
     document.querySelectorAll('.nav-section-toggler').forEach(link => {

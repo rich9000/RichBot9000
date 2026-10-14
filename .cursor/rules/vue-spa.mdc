@@ -1,0 +1,15 @@
+---
+description: Vue SPA and RichBot modernization conventions
+globs: resources/js/spa/**/*.{js,vue}
+alwaysApply: false
+---
+
+# RichBot Vue SPA
+
+- Vue 3 `<script setup>` only. No Vue 2 Options API. No Next.js. No new backend.
+- Laravel stays the API. Screens talk JSON via `resources/js/spa/api/client.js`.
+- Chat and call live in Pinia (`stores/chat.js`, `stores/call.js`) plus dock components in `App.vue`. Never `v-if` those docks away.
+- Production voice path is `:9502` `bare:server` + `bare:assistant-v2`. Reuse `public/webapp_public/richbot-client.js` before rewriting it.
+- Do not run migrations or change the database unless the task explicitly requires a new table.
+- Keep `/webapp` working. New UI is `/app`.
+- Do not put Sanctum tokens in websocket query strings in new code.

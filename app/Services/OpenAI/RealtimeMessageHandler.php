@@ -2,8 +2,10 @@
 
 namespace App\Services\OpenAI;
 use App\Models\Assistant;
+use App\Services\TokenBudget;
 use App\Services\ToolExecutor;
 use App\Services\CodingExecutor;
+use App\Services\UsageRecorder;
 
 
 
@@ -489,9 +491,12 @@ class RealtimeMessageHandler
 
     private function handleResponseDone($message)
     {
+        $usage = $message['response']['usage'] ?? null;
+        UsageRecorder::recordRealtime($usage, null, 'RealtimeMessageHandler::handleResponseDone');
+
         $this->sendToClient('assistant_response_complete', [
             'response_id' => $message['response']['id'],
-            'usage' => $message['response']['usage'] ?? null
+            'usage' => $usage
         ]);
     }
 
@@ -509,6 +514,18 @@ class RealtimeMessageHandler
 
     private function handleResponseCreated($message)
     {
+        if (! TokenBudget::allowSpend()) {
+            $this->sendToClient('error', [
+                'message' => 'AI is paused. Buy a pack or ask an admin for a grant.',
+                'code' => 'token_budget_exceeded',
+            ]);
+            try {
+                $this->openaiConn?->send(json_encode(['type' => 'response.cancel']));
+            } catch (\Throwable $e) {
+                // ignore
+            }
+        }
+
         Log::info("Response created event received", [
             'response_id' => $message['response']['id'] ?? null,
             'chat_id' => $this->chatId,

@@ -25,9 +25,18 @@ class CodingExecutor
     private $user;
     public function __construct($user = null)
     {
-        $this->auth_user_id = 1;
+        $this->auth_user_id = 0;
         $this->disk = Storage::disk('richbot_sandbox');
-        $this->user = $user;
+        if ($user instanceof User) {
+            $this->user = $user;
+            $this->auth_user_id = (int) $user->id;
+        } elseif (is_numeric($user) && (int) $user > 0) {
+            $this->auth_user_id = (int) $user;
+            $this->user = User::find($this->auth_user_id);
+        } else {
+            $this->user = auth()->user();
+            $this->auth_user_id = (int) ($this->user?->id ?? 0);
+        }
     }
 
 
@@ -186,6 +195,13 @@ class CodingExecutor
     }
 
     // Save text content to a specified file, replacing existing content
+    // 4. Write content to a file
+    public function write_file($arguments)
+    {
+        $arguments['filePath'] = $arguments['filePath'] ?? $arguments['file_path'] ?? null;
+        return $this->put_text($arguments);
+    }
+
     public function put_text($arguments)
     {
         $filePath = $arguments['filePath'] ?? null;

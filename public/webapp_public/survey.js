@@ -11,8 +11,11 @@ class SurveyManager {
             { value: 'paragraph', label: 'Paragraph (Long Answer)' },
             { value: 'single_choice', label: 'Single Choice (Radio Buttons)' },
             { value: 'multiple_choice', label: 'Multiple Choice (Checkboxes)' },
+            { value: 'boolean', label: 'Yes / No' },
             { value: 'rating', label: 'Rating Scale' },
-            { value: 'date', label: 'Date' }
+            { value: 'date', label: 'Date' },
+            { value: 'discussion', label: 'Discussion (keep talking until done)' },
+            { value: 'repeatable', label: 'Repeatable (loop until no more)' }
         ];
         
         // Store modal instances
@@ -49,6 +52,7 @@ class SurveyManager {
             showAddQuestionModal: this.showAddQuestionModal.bind(this),
             saveQuestion: this.saveQuestion.bind(this),
             toggleQuestionOptions: this.toggleQuestionOptions.bind(this),
+            toggleShowIf: this.toggleShowIf.bind(this),
             addQuestionOption: this.addQuestionOption.bind(this),
             showCreateCampaignModal: this.showCreateCampaignModal.bind(this),
             saveCampaign: this.saveCampaign.bind(this),
@@ -86,6 +90,8 @@ class SurveyManager {
         if (addQuestionBtn) addQuestionBtn.addEventListener('click', this.boundHandlers.showAddQuestionModal);
         if (saveQuestionBtn) saveQuestionBtn.addEventListener('click', this.boundHandlers.saveQuestion);
         if (questionTypeSelect) questionTypeSelect.addEventListener('change', this.boundHandlers.toggleQuestionOptions);
+        const showIfSelect = document.getElementById('question-show-if');
+        if (showIfSelect) showIfSelect.addEventListener('change', this.boundHandlers.toggleShowIf);
         if (addOptionBtn) addOptionBtn.addEventListener('click', this.boundHandlers.addQuestionOption);
         if (createCampaignBtn) createCampaignBtn.addEventListener('click', this.boundHandlers.showCreateCampaignModal);
         if (saveCampaignBtn) saveCampaignBtn.addEventListener('click', this.boundHandlers.saveCampaign);
@@ -585,7 +591,7 @@ class SurveyManager {
         const required = question.required ? '<span class="badge bg-danger ms-1">Required</span>' : '';
         
         let optionsHtml = '';
-        if (['single_choice', 'multiple_choice'].includes(question.question_type)) {
+        if (['single_choice', 'multiple_choice', 'discussion', 'repeatable'].includes(question.question_type)) {
             optionsHtml = '<div class="mt-2 small">';
             if (Array.isArray(question.options)) {
                 question.options.forEach(option => {
@@ -607,6 +613,7 @@ class SurveyManager {
                         <div>
                             <span class="badge bg-secondary">${questionType}</span>
                             ${required}
+                            ${question.show_if_question_id ? `<div class="small text-muted mt-1">${this.escapeHtml(this.showIfLabel(question))}</div>` : ''}
                         </div>
                         ${optionsHtml}
                     </div>
@@ -981,6 +988,89 @@ class SurveyManager {
         });
     }
 
+    showIfLabel(question) {
+        const parent = (this.currentSurvey?.questions || []).find((row) => Number(row.id) === Number(question.show_if_question_id));
+        const parentText = parent?.question_text || 'an earlier question';
+        const expected = String(question.show_if_answer || '').trim();
+        if (!expected) {
+            return `Only if they answer: ${parentText}`;
+        }
+        return `Only if “${parentText}” is ${expected}`;
+    }
+
+    fillShowIfOptions(currentId = null, currentOrder = null) {
+        const select = document.getElementById('question-show-if');
+        if (!select) {
+            return;
+        }
+        const rows = this.currentSurvey?.questions || [];
+        select.innerHTML = '<option value="">Always ask this question</option>';
+        rows.forEach((row) => {
+            if (currentId && Number(row.id) === Number(currentId)) {
+                return;
+            }
+            if (currentOrder != null && Number(row.order) >= Number(currentOrder)) {
+                return;
+            }
+            const option = document.createElement('option');
+            option.value = String(row.id);
+            option.textContent = row.question_text;
+            select.appendChild(option);
+        });
+    }
+
+    showIfChoices(parent) {
+        if (!parent) {
+            return [];
+        }
+        if (parent.question_type === 'boolean') {
+            return ['Yes', 'No'];
+        }
+        if (['single_choice', 'multiple_choice'].includes(parent.question_type) && Array.isArray(parent.options)) {
+            return parent.options.filter(Boolean);
+        }
+        if (parent.question_type === 'rating') {
+            const min = Number(parent.options?.min ?? 1);
+            const max = Number(parent.options?.max ?? 5);
+            const out = [];
+            for (let n = min; n <= max; n += 1) {
+                out.push(String(n));
+            }
+            return out;
+        }
+        return [];
+    }
+
+    toggleShowIf() {
+        const parentId = document.getElementById('question-show-if')?.value || '';
+        const answerWrap = document.getElementById('show-if-answer-container');
+        const answerSelect = document.getElementById('question-show-if-answer-select');
+        const answerInput = document.getElementById('question-show-if-answer');
+        if (!answerWrap || !answerSelect || !answerInput) {
+            return;
+        }
+        if (!parentId) {
+            answerWrap.classList.add('d-none');
+            return;
+        }
+        answerWrap.classList.remove('d-none');
+        const parent = (this.currentSurvey?.questions || []).find((row) => String(row.id) === String(parentId));
+        const choices = this.showIfChoices(parent);
+        if (choices.length) {
+            answerSelect.classList.remove('d-none');
+            answerInput.classList.add('d-none');
+            answerSelect.innerHTML = '<option value="" disabled>Choose an answer</option>' + choices.map((choice) => {
+                return `<option value="${this.escapeHtml(choice)}">${this.escapeHtml(choice)}</option>`;
+            }).join('');
+            if (!choices.includes(answerSelect.value)) {
+                answerSelect.value = choices[0] || '';
+            }
+        } else {
+            answerSelect.classList.add('d-none');
+            answerInput.classList.remove('d-none');
+        }
+    }
+
     showAddQuestionModal() {
         const addQuestionBtn = document.getElementById('add-question-btn');
         const surveyId = addQuestionBtn?.getAttribute('data-survey-id');
@@ -995,6 +1085,9 @@ class SurveyManager {
         document.getElementById('question-id').value = '';
         document.getElementById('options-container').classList.add('d-none');
         document.getElementById('rating-container').classList.add('d-none');
+        this.fillShowIfOptions();
+        document.getElementById('question-show-if').value = '';
+        this.toggleShowIf();
         document.getElementById('options-list').innerHTML = `
             <div class="input-group mb-2">
                 <input type="text" class="form-control option-input" placeholder="Option text">
@@ -1021,7 +1114,7 @@ class SurveyManager {
         ratingContainer.classList.add('d-none');
         
         // Show the appropriate container based on question type
-        if (['single_choice', 'multiple_choice'].includes(questionType)) {
+        if (['single_choice', 'multiple_choice', 'discussion', 'repeatable'].includes(questionType)) {
             optionsContainer.classList.remove('d-none');
         } else if (questionType === 'rating') {
             ratingContainer.classList.remove('d-none');
@@ -1066,10 +1159,18 @@ class SurveyManager {
         const questionType = document.getElementById('question-type').value;
         const required = document.getElementById('question-required').checked;
         const questionId = document.getElementById('question-id').value;
+        const showIfQuestionId = document.getElementById('question-show-if')?.value || '';
+        const showIfAnswerSelect = document.getElementById('question-show-if-answer-select');
+        const showIfAnswerInput = document.getElementById('question-show-if-answer');
+        const showIfAnswer = showIfQuestionId
+            ? ((showIfAnswerSelect && !showIfAnswerSelect.classList.contains('d-none')
+                ? showIfAnswerSelect.value
+                : showIfAnswerInput?.value) || '').trim()
+            : '';
         
         // Collect options based on question type
         let options = null;
-        if (['single_choice', 'multiple_choice'].includes(questionType)) {
+        if (['single_choice', 'multiple_choice', 'discussion', 'repeatable'].includes(questionType)) {
             options = Array.from(document.querySelectorAll('.option-input'))
                 .map(input => input.value.trim())
                 .filter(value => value !== '');
@@ -1084,7 +1185,9 @@ class SurveyManager {
             question_text: questionText,
             question_type: questionType,
             required: required,
-            options: options
+            options: options,
+            show_if_question_id: showIfQuestionId || null,
+            show_if_answer: showIfQuestionId ? showIfAnswer : null,
         };
         
         // Disable save button
@@ -1148,6 +1251,17 @@ class SurveyManager {
         document.getElementById('question-text').value = question.question_text;
         document.getElementById('question-type').value = question.question_type;
         document.getElementById('question-required').checked = question.required;
+        this.fillShowIfOptions(question.id, question.order);
+        document.getElementById('question-show-if').value = question.show_if_question_id ? String(question.show_if_question_id) : '';
+        this.toggleShowIf();
+        const answerSelect = document.getElementById('question-show-if-answer-select');
+        const answerInput = document.getElementById('question-show-if-answer');
+        if (answerSelect && !answerSelect.classList.contains('d-none')) {
+            answerSelect.value = question.show_if_answer || '';
+        }
+        if (answerInput) {
+            answerInput.value = question.show_if_answer || '';
+        }
         
         // Reset options containers
         document.getElementById('options-container').classList.add('d-none');
@@ -1155,7 +1269,7 @@ class SurveyManager {
         document.getElementById('options-list').innerHTML = '';
         
         // Populate options based on question type
-        if (['single_choice', 'multiple_choice'].includes(question.question_type)) {
+        if (['single_choice', 'multiple_choice', 'discussion', 'repeatable'].includes(question.question_type)) {
             document.getElementById('options-container').classList.remove('d-none');
             
             if (Array.isArray(question.options)) {

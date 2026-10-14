@@ -16,9 +16,11 @@ class Conversation extends Model
         'user_id',
         'type',
         'room',
+        'signal_relay',
         'status',
         'assistant_type',
         'assistant_id',
+        'orchestrator_id',
         'pipeline_id',
         'stage_id',
         'pipeline_status',
@@ -31,12 +33,14 @@ class Conversation extends Model
         'phone_tree_call_id',
         'conversation_path_id',
         'current_node_index',
-        'path_state'
+        'path_state',
+        'ai_job_id',
     ];
     protected $casts = [
         'active_tools' => 'array',
         'system_messages' => 'array',
         'path_state' => 'json',
+        'signal_relay' => 'boolean',
     ];
     protected static function boot()
     {
@@ -61,6 +65,11 @@ class Conversation extends Model
     }
     public function getPathStateByKey($key){
         return $this->path_state[$key] ?? null;
+    }
+
+    public function isTeleprompter(): bool
+    {
+        return ($this->type ?? '') === 'teleprompter';
     }
 
     public function getPrompt(){
@@ -127,6 +136,21 @@ class Conversation extends Model
     public function assistant()
     {
         return $this->hasOne(Assistant::class,'id','assistant_id');
+    }
+
+    public function orchestrator(): BelongsTo
+    {
+        return $this->belongsTo(Orchestrator::class);
+    }
+
+    public function aiJob(): BelongsTo
+    {
+        return $this->belongsTo(AiJob::class, 'ai_job_id');
+    }
+
+    public function aiJobs()
+    {
+        return $this->hasMany(AiJob::class);
     }
 
 
@@ -232,11 +256,89 @@ class Conversation extends Model
         return $this->belongsTo(ConversationPath::class);
     }
 
+    public static function tokensFromChars(int $chars): int
+    {
+        if ($chars <= 0) {
+            return 0;
+        }
 
+        return (int) ceil($chars / 4);
+    }
 
+    /**
+     * @param  iterable<int, string>  $ids
+     * @return array<string, array{messages: int, chars: int, tokens: int}>
+     */
+    public static function tokenStatsForIds(iterable $ids): array
+    {
+        $ids = collect($ids)->filter()->unique()->values();
+        if ($ids->isEmpty()) {
+            return [];
+        }
 
+        return Message::query()
+            ->selectRaw('conversation_id, COUNT(*) as message_count, COALESCE(SUM(CHAR_LENGTH(content)), 0) as char_len')
+            ->whereIn('conversation_id', $ids)
+            ->groupBy('conversation_id')
+            ->get()
+            ->mapWithKeys(function ($row) {
+                $chars = (int) $row->char_len;
 
+                return [
+                    $row->conversation_id => [
+                        'messages' => (int) $row->message_count,
+                        'chars' => $chars,
+                        'tokens' => self::tokensFromChars($chars),
+                    ],
+                ];
+            })
+            ->all();
+    }
 
+    /**
+     * @return array{conversations: int, messages: int, chars: int, tokens: int}
+     */
+    public static function tokenTotals(): array
+    {
+        $row = Message::query()
+            ->selectRaw('COUNT(*) as message_count, COALESCE(SUM(CHAR_LENGTH(content)), 0) as char_len')
+            ->first();
+        $chars = (int) ($row->char_len ?? 0);
 
+        return [
+            'conversations' => static::query()->count(),
+            'messages' => (int) ($row->message_count ?? 0),
+            'chars' => $chars,
+            'tokens' => self::tokensFromChars($chars),
+        ];
+    }
 
+    /**
+     * @return array{conversations: int, messages: int, chars: int, tokens: int}
+     */
+    public static function tokenStatsForUser(?int $userId): array
+    {
+        $empty = ['conversations' => 0, 'messages' => 0, 'chars' => 0, 'tokens' => 0];
+        if (! $userId) {
+            return $empty;
+        }
+        $ids = static::query()->where('user_id', $userId)->pluck('id');
+        $conversations = $ids->count();
+        if ($conversations === 0) {
+            return $empty;
+        }
+        $row = Message::query()
+            ->selectRaw('COUNT(*) as message_count, COALESCE(SUM(CHAR_LENGTH(content)), 0) as char_len')
+            ->whereIn('conversation_id', $ids)
+            ->first();
+        $chars = (int) ($row->char_len ?? 0);
+
+        return [
+            'conversations' => $conversations,
+            'messages' => (int) ($row->message_count ?? 0),
+            'chars' => $chars,
+            'tokens' => self::tokensFromChars($chars),
+        ];
+    }
 }
+

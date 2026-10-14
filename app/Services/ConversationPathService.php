@@ -4,13 +4,11 @@ namespace App\Services;
 
 use App\Models\ConversationPath;
 use App\Models\Conversation;
+use App\Support\BackgroundArtisan;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Log;
 use App\Models\AudioFile;
 use App\Models\Tool;
-use App\Services\Executors\RainbowExecutor;
-use App\Services\Executors\RainbowDashboardTicketExecutor;  
-use App\Services\Executors\RichBotExecutor;
 
 
 
@@ -64,12 +62,103 @@ class ConversationPathService
             'id' => Str::uuid(),
             'title' => $path->name,
             'conversation_path_id' => $path->id,
-            'type' => 'phone_call', // or other type as needed
+            'user_id' => $path->user_id,
+            'type' => 'phone_call',
             'status' => 'active',
             'current_node_index' => 0,
-            'path_state' => $path_state,            
+            'path_state' => $path_state,
         ]);
         return $conversation;
+    }
+
+    /**
+     * Start a SIP call on a path by streaming its first assistant.
+     * Say, keypad, and the other TwiML steps are not executed here.
+     *
+     * @return array{ok: bool, conversation_id: string, reason?: string, room?: string, call_sid?: string, websocket_url?: string, stream_sid?: string, pid?: int}
+     */
+    public function openSipSession(int $pathId, string $from, string $to, string $callId): array
+    {
+        $path = ConversationPath::findOrFail($pathId);
+        $nodes = $path->nodes;
+        if (isset($nodes['nodes']) && is_array($nodes['nodes'])) {
+            $nodes = array_values($nodes['nodes']);
+        } elseif (! is_array($nodes) || ! array_is_list($nodes)) {
+            $nodes = array_values(is_array($nodes) ? $nodes : []);
+        }
+
+        $assistantIndex = null;
+        $assistantId = null;
+        foreach ($nodes as $index => $node) {
+            if (($node['type'] ?? '') === 'action' && ($node['subtype'] ?? '') === 'assistant') {
+                $assistantIndex = $index;
+                $assistantId = $node['content']['assistantId'] ?? $node['content']['assistant_id'] ?? null;
+                break;
+            }
+        }
+
+        if (! $assistantId) {
+            return [
+                'ok' => false,
+                'conversation_id' => '',
+                'reason' => 'This path has no assistant step. SIP can stream an assistant. Say and keypad steps still run only on Twilio.',
+            ];
+        }
+
+        $conversation = $this->startCallConversation($pathId, [
+            'sip_call' => [
+                'From' => $from,
+                'To' => $to,
+                'CallSid' => $callId,
+                'Direction' => 'inbound',
+            ],
+            'twilio_call' => [
+                'From' => $from,
+                'To' => $to,
+                'CallSid' => $callId,
+                'Direction' => 'inbound',
+            ],
+        ]);
+        $conversation->current_node_index = $assistantIndex;
+        $conversation->save();
+
+        $room = (string) $conversation->id;
+        $arguments = [
+            'bare:assistant-v2',
+            $room,
+            (string) $assistantId,
+            '--conversation_id='.$conversation->id,
+        ];
+        $userId = $conversation->user_id ?: $path->user_id;
+        if ($userId) {
+            $arguments[] = '--user_id='.$userId;
+        }
+        $arguments[] = '--second-delay=0';
+        $started = BackgroundArtisan::start('assistant_'.$room, $arguments);
+        Log::info('ConversationPathService: SIP assistant started', [
+            'path_id' => $pathId,
+            'conversation_id' => $conversation->id,
+            'assistant_id' => $assistantId,
+            'pid' => $started['pid'],
+        ]);
+
+        $url = sprintf(
+            'wss://%s:%s/twilio/%s/%s',
+            config('app.domain'),
+            config('app.ws_port_alt'),
+            rawurlencode($room),
+            rawurlencode($callId)
+        );
+
+        return [
+            'ok' => true,
+            'conversation_id' => $room,
+            'room' => $room,
+            'call_sid' => $callId,
+            'websocket_url' => $url,
+            'stream_sid' => 'MZ'.substr(bin2hex(random_bytes(16)), 0, 32),
+            'pid' => $started['pid'],
+        ];
     }
 
     /**
@@ -119,10 +208,12 @@ class ConversationPathService
         ]);
 
         if (!$currentNode) {
-            return [
-                'action' => 'end',
-                'message' => 'No more nodes in the path.',
-            ];
+            // Twilio follows the <Redirect> here after an assistant stream ends.
+            // It needs TwiML, or the caller hears "an application error has occurred".
+            $twiml = new \Twilio\TwiML\VoiceResponse();
+            $twiml->hangup();
+
+            return response($twiml)->header('Content-Type', 'text/xml');
         }
 
         switch ($currentNode['type']) {
@@ -232,7 +323,10 @@ class ConversationPathService
                 ]);
 
                 $callSid = $conversation->path_state['twilio_call']['CallSid'] ?? null;
-                $assistantId = $node['content']['assistantId'] ?? 22;
+                $assistantId = $conversation->path_state['call_assistant_id']
+                    ?? $node['content']['assistantId']
+                    ?? $node['content']['assistant_id']
+                    ?? 22;
                 $room = $conversation->id;
 
                 Log::info('[ConversationPathService]: assistant:*********************** room', [
@@ -242,11 +336,21 @@ class ConversationPathService
                 ]);
                 //"room":"-14","assistantId":14,"conversationId":"01920202-0202-0202-0202-020202020202"
                 // Start the assistant process (like PhoneTree) - Using V2 relay
-                $basePath = config('app.base_path');
-                $command = "nohup /usr/bin/php {$basePath}/artisan bare:assistant-v2 {$room} {$assistantId} --conversation_id={$conversation->id} --second-delay=0 >> {$basePath}/storage/logs/assistant_{$room}.log 2>&1 & echo $!";
-                exec($command, $output);
-                $pid = (int)($output[0] ?? 0);
-                Log::info("ConversationPathService: assistant: process started", [$command, $output, $pid]);
+                $arguments = [
+                    'bare:assistant-v2',
+                    $room,
+                    (string) $assistantId,
+                    '--conversation_id='.$conversation->id,
+                ];
+                $userId = $conversation->user_id ?: ($conversation->conversationPath?->user_id);
+                if ($userId) {
+                    $arguments[] = '--user_id='.$userId;
+                }
+                $arguments[] = '--second-delay=0';
+                $started = BackgroundArtisan::start('assistant_'.$room, $arguments);
+                $command = $started['command'];
+                $pid = $started['pid'];
+                Log::info("ConversationPathService: assistant: process started", [$command, $pid]);
 
                 // Use twilio URL pattern for V2 server
                 $url = sprintf(
@@ -273,11 +377,15 @@ class ConversationPathService
                 $room = $callSid . '-' . $pipelineId;
 
                 // Start the pipeline process (like PhoneTree)
-                $basePath = config('app.base_path');
-                $command = "nohup /usr/bin/php {$basePath}/artisan bare:pipeline {$room} {$conversation->id} --second-delay=4 >> {$basePath}/storage/logs/pipeline_{$room}.log 2>&1 & echo $!";
-                exec($command, $output);
-                $pid = (int)($output[0] ?? 0);
-                Log::info("ConversationPathService: pipeline: process started", [$command, $output, $pid]);
+                $started = BackgroundArtisan::start('pipeline_'.$room, [
+                    'bare:pipeline',
+                    $room,
+                    (string) $conversation->id,
+                    '--second-delay=4',
+                ]);
+                $command = $started['command'];
+                $pid = $started['pid'];
+                Log::info("ConversationPathService: pipeline: process started", [$command, $pid]);
 
                 // Use twilio URL pattern for V2 server
                 $url = sprintf(
@@ -412,7 +520,7 @@ class ConversationPathService
                 try {
                     $sid = env('TWILIO_SID');
                     $token = env('TWILIO_TOKEN');
-                    $twilioNumber = env('TWILIO_FROM');
+                    $twilioNumber = \App\Models\PhoneNumber::twilioCallerId();
                     $client = new \Twilio\Rest\Client($sid, $token);
                     $client->messages->create($to, [
                         'from' => $twilioNumber,
@@ -445,21 +553,14 @@ class ConversationPathService
                 }
                 break;
             case 'wait':
-                $twiml->say('Waiting for ' . $node['content']['duration'] ?? 1 . ' seconds');
-                $twiml->pause(['length' => $node['content']['duration'] ?? 1]);
+                $duration = $node['content']['duration'] ?? 1;
+                $twiml->say('Waiting for ' . $duration . ' seconds');
+                $twiml->pause(['length' => $duration]);
                 break;
 
             case 'assistantTool':
-
-                    $toolId = $node['content']['toolId'] ?? null;
-                    $tool = Tool::find($toolId);
-                    if($tool){
-                        $twiml->say('Tool Data found: ' . $toolId);
-                    } else {
-                        $twiml->say('Tool Data not found: ' . $toolId);
-                    }
-    
-                    break;
+                $this->speakToolResults($twiml, app(ConversationPathToolRunner::class)->run($conversation, $node));
+                break;
 
             default:
                 $twiml->say('THIS IS DEFAULT ACTION NOT IMPLEMENTED: ' . ($node['subtype'] ?? 'none'));
@@ -522,11 +623,21 @@ class ConversationPathService
                         $callSid = $conversation->path_state['twilio_call']['CallSid'] ?? null;
                         $assistantId = $node['content']['assistantId'] ?? 22;
                         $room = $callSid . '-' . $assistantId;
-                        $basePath = config('app.base_path');
-                        $command = "nohup /usr/bin/php {$basePath}/artisan bare:assistant-v2 {$room} {$assistantId} --second-delay=4 >> {$basePath}/storage/logs/assistant_{$room}.log 2>&1 & echo $!";
-                        exec($command, $output);
-                        $pid = (int)($output[0] ?? 0);
-                        \Log::info("DecisionNode:user:realtime: process started", [$command, $output, $pid]);
+                        $arguments = [
+                            'bare:assistant-v2',
+                            $room,
+                            (string) $assistantId,
+                            '--conversation_id='.$conversation->id,
+                        ];
+                        $userId = $conversation->user_id ?: ($conversation->conversationPath?->user_id);
+                        if ($userId) {
+                            $arguments[] = '--user_id='.$userId;
+                        }
+                        $arguments[] = '--second-delay=4';
+                        $started = BackgroundArtisan::start('assistant_'.$room, $arguments);
+                        $command = $started['command'];
+                        $pid = $started['pid'];
+                        \Log::info("DecisionNode:user:realtime: process started", [$command, $pid]);
                         $url = sprintf('wss://%s:%s/twilio-inbound/%s/%s', config('app.domain'), config('app.ws_port_alt'), $room, $callSid);
                         $connect = $twiml->connect();
                         $connect->stream(['url' => $url]);
@@ -555,7 +666,7 @@ class ConversationPathService
                         try {
                             $sid = env('TWILIO_SID');
                             $token = env('TWILIO_TOKEN');
-                            $twilioNumber = env('TWILIO_FROM');
+                            $twilioNumber = \App\Models\PhoneNumber::twilioCallerId();
                             $client = new \Twilio\Rest\Client($sid, $token);
                             $client->messages->create($to, [
                                 'from' => $twilioNumber,
@@ -752,109 +863,10 @@ class ConversationPathService
         switch ($node['subtype']) {
 
             case 'assistantTool':
-
                 Log::info('[ConversationPathService]: data: assistantTool', [
                     'node' => $node,
                 ]);
-                
-
-                $tools = $node['content']['tools'] ?? [];
-                foreach($tools as $nodeTool){
-                    $toolId = $nodeTool['toolId'] ?? null;
-                    $tool = Tool::find($toolId);
-
-                    Log::info('[ConversationPathService]: data: assistantTool: tool', [
-                        'tool' => $tool,
-                        'nodeTool' => $nodeTool,
-                    ]);
-
-                    if($tool){
-                        $twiml->say('Tool data node found: ' . $toolId);
-
-                        $parameters = $nodeTool['parameters'] ?? [];
-
-                        $tool_params = [];
-                        
-                        foreach($parameters as $paramaterName => $paramaterValue){
-                            Log::info('[ConversationPathService]: data: assistantTool: parameter', [
-                                'paramaterName' => $paramaterName,
-                                'paramaterValue' => $paramaterValue,
-                            ]);
-                           
-                            $twiml->say('Parameter: ' . $paramaterName . ' . ');
-
-                                if(str_starts_with($paramaterValue, '#')){
-                                    $paramaterValue = $this->resolveUiVariable($paramaterValue,$conversation);
-                                }
-
-                            $tool_params[$paramaterName] = $paramaterValue;
-                        }
-
-                                    // Loop through optional objects
-                            $optional_objects = [                          
-                                
-                                new RainbowExecutor(),
-                                new RainbowDashboardTicketExecutor(),
-                                new RichBotExecutor(),
-                                
-                            ];
-
-                            foreach ($optional_objects as $index => $object) {
-                                $class_name = get_class($object);
-                                if (method_exists($object, $tool->name)) {                       
-
-                                
-                                    if(method_exists($object, 'setConversation')) {
-                                        $object->setConversation($conversation);  
-                                    }
-
-                                    $data = call_user_func([$object, $tool->name], $tool_params);
-                                    
-                                    Log::info('[ConversationPathService][FUNCTION CALLING] Optional object method execution completed', [
-                                        'class' => $class_name,
-                                        'method' => $tool->name,
-                                        'has_data' => !is_null($data)
-                                    ]);
-
-                                    Log::info('[ConversationPathService][FUNCTION CALLING] data', [
-                                        'data' => $data,
-                                    ]);
-
-                                    if(isset($data['message'])){
-                                        $twiml->say($data['message']);
-                                    }
-
-                                   
-
-                                    if(isset($data['success'])){                                
-
-                                        $path_state = $conversation->path_state ?? [];
-                                        $path_state['tool_data'][] = $data;
-                                        $conversation->path_state = $path_state;
-                                        $conversation->save();
-
-                                        Log::info('[ConversationPathService][FUNCTION CALLING] path state tool_data', [
-                                            'tool_data' => $path_state['tool_data'],
-                                        ]);
-
-                                    }
-
-                                     
-                                    break;
-                                }
-                            }
-                        
-
-                        // do executors like relay, etc.
-                        
-
-
-
-                    } else {
-                        $twiml->say('Tool data node not found: ' . $toolId);
-                    }
-                }
-
+                $this->speakToolResults($twiml, app(ConversationPathToolRunner::class)->run($conversation, $node));
                 break;               
 
             case 'file':
@@ -925,7 +937,7 @@ class ConversationPathService
         return response($twiml)->header('Content-Type', 'text/xml');
     }
 
-    private function resolveUiVariable($wildcard, $conversation) {
+    public function resolveUiVariable($wildcard, $conversation) {
 
         Log::info('[ConversationPathService]: resolveUiVariable: wildcard', [
             'wildcard' => $wildcard,
@@ -1048,10 +1060,29 @@ class ConversationPathService
         }
     }
 
+    private function speakToolResults($twiml, array $results): void
+    {
+        foreach ($results as $data) {
+            $message = is_array($data) ? ($data['message'] ?? null) : null;
+            if (is_string($message) && trim($message) !== '') {
+                $twiml->say($message);
+            }
+        }
+    }
+
     private function handleEntryNode($conversation, $node, $request = null)
     {
-        // TODO: Implement entry node logic
-        return response('<Response><Say>Entry node not implemented</Say></Response>', 200)->header('Content-Type', 'text/xml');
+        $conversation->current_node_index++;
+        $conversation->save();
+        $twiml = new \Twilio\TwiML\VoiceResponse();
+        $welcome = $node['content']['welcomeMessage']
+            ?? $node['content']['welcome_message']
+            ?? ($node['options']['chat']['welcomeMessage'] ?? null);
+        if (is_string($welcome) && trim($welcome) !== '') {
+            $twiml->say($welcome);
+        }
+        $twiml->redirect('/api/conversation-path-call/continue/' . $conversation->id);
+        return response($twiml)->header('Content-Type', 'text/xml');
     }
 
     private function handleInfoNode($conversation, $node, $request = null)

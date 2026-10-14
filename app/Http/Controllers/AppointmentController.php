@@ -10,9 +10,13 @@ class AppointmentController extends Controller
     /**
      * Display a listing of the appointments.
      */
-    public function index()
+    public function index(Request $request)
     {
-        $appointments = Appointment::all();
+        $user = $request->user();
+        $mine = $request->boolean('mine');
+        $appointments = (!$mine && ($user?->isAdmin() || $user?->id === 1))
+            ? Appointment::query()->orderBy('start_time')->get()
+            : Appointment::query()->where('user_id', $user->id)->orderBy('start_time')->get();
 
         return response()->json($appointments);
     }
@@ -32,7 +36,18 @@ class AppointmentController extends Controller
         ]);
 
         // Create a new appointment
-        $appointment = Appointment::create($request->all());
+        $tz = $request->input('timezone');
+        $data = $request->except(['timezone']);
+        if ($request->filled('start_time')) {
+            $data['start_time'] = Appointment::parseWallClock($request->input('start_time'), $tz);
+        }
+        if ($request->filled('end_time')) {
+            $data['end_time'] = Appointment::parseWallClock($request->input('end_time'), $tz);
+        }
+
+        $appointment = Appointment::create(array_merge($data, [
+            'user_id' => $request->user()->id,
+        ]));
 
         return response()->json($appointment, 201);
     }
@@ -40,8 +55,10 @@ class AppointmentController extends Controller
     /**
      * Display the specified appointment.
      */
-    public function show(Appointment $appointment)
+    public function show(Request $request, Appointment $appointment)
     {
+        $this->authorizeAppointment($request, $appointment);
+
         return response()->json($appointment);
     }
 
@@ -50,6 +67,7 @@ class AppointmentController extends Controller
      */
     public function update(Request $request, Appointment $appointment)
     {
+        $this->authorizeAppointment($request, $appointment);
         // Validate the request data
         $request->validate([
             'title'       => 'sometimes|required|string|max:255',
@@ -60,7 +78,16 @@ class AppointmentController extends Controller
         ]);
 
         // Update the appointment
-        $appointment->update($request->all());
+        $tz = $request->input('timezone');
+        $data = $request->except(['timezone']);
+        if ($request->filled('start_time')) {
+            $data['start_time'] = Appointment::parseWallClock($request->input('start_time'), $tz);
+        }
+        if ($request->filled('end_time')) {
+            $data['end_time'] = Appointment::parseWallClock($request->input('end_time'), $tz);
+        }
+
+        $appointment->update($data);
 
         return response()->json($appointment);
     }
@@ -68,10 +95,20 @@ class AppointmentController extends Controller
     /**
      * Remove the specified appointment from storage.
      */
-    public function destroy(Appointment $appointment)
+    public function destroy(Request $request, Appointment $appointment)
     {
+        $this->authorizeAppointment($request, $appointment);
         $appointment->delete();
 
         return response()->json(null, 204);
+    }
+
+    private function authorizeAppointment(Request $request, Appointment $appointment): void
+    {
+        $user = $request->user();
+        if ($user && ($user->isAdmin() || $user->id === 1 || (int) $appointment->user_id === (int) $user->id)) {
+            return;
+        }
+        abort(403);
     }
 }

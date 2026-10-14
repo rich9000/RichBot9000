@@ -70,7 +70,7 @@
             <h3 class="text-danger">Verification Failed</h3>
             <p id="errorMessage" class="text-muted">There was an error verifying your email.</p>
             <button id="retryBtn" class="btn btn-outline-primary">Try Again</button>
-            <a href="/webapp" class="btn btn-link">Go to RichBot9000</a>
+            <a href="/app" class="btn btn-link">Go to RichBot9000</a>
         </div>
     </div>
 
@@ -169,7 +169,7 @@
         
         // Button event listeners
         document.getElementById('redirectBtn').addEventListener('click', function() {
-            window.location.href = '/webapp';
+            window.location.href = '/app';
         });
         
         document.getElementById('retryBtn').addEventListener('click', function() {

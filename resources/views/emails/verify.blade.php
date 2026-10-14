@@ -69,7 +69,7 @@
         <p>You can verify your email in one of two ways:</p>
         
         <h3>Option 1: Click the verification link</h3>
-        <a href="{{ url('/verify-email/' . $token) }}" class="button">Verify Email Address</a>
+        <a href="{{ url('/app/verify-email/' . $token) }}" class="button">Verify Email Address</a>
         
         <h3>Option 2: Use the verification code</h3>
         <p>If the link doesn't work, you can manually enter this code in your RichBot9000 dashboard:</p>

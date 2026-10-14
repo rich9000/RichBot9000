@@ -91,7 +91,7 @@
         </div>
         
         <!-- Call Status Section -->
-        <div class="container mx-auto px-4 py-8">
+        <div class="container mx-auto px-4 py-8" id="call-status-block" style="display:none">
             <div class="mb-6 bg-white rounded-lg shadow-lg p-6">
                 <h2 class="text-2xl font-bold mb-4">Call Status</h2>
                 <div class="flex items-center space-x-4">
@@ -128,6 +128,9 @@
                 <div class="d-flex justify-content-between mt-4">
                     <button type="button" class="btn btn-outline-secondary" id="prev-btn" disabled>
                         <i class="fas fa-arrow-left"></i> Previous
+                    </button>
+                    <button type="button" class="btn btn-outline-primary" id="add-more-btn" style="display: none;">
+                        Add more
                     </button>
                     <button type="button" class="btn btn-primary" id="next-btn">
                         Next <i class="fas fa-arrow-right"></i>
@@ -174,6 +177,88 @@
         let callStartTime = null;
         let callDurationInterval = null;
         let currentCallId = null;
+        const interviewTurns = {};
+        
+        function isInterview(question) {
+            return question && (question.question_type === 'discussion' || question.question_type === 'repeatable');
+        }
+
+        function normalizeToken(type, value) {
+            const raw = String(value ?? '').trim().toLowerCase();
+            if (!raw) {
+                return '';
+            }
+            if (type === 'boolean') {
+                if (['yes', 'y', 'true', '1', 'yeah', 'yep', 'sure'].includes(raw)) {
+                    return 'yes';
+                }
+                if (['no', 'n', 'false', '0', 'nope', 'nah'].includes(raw)) {
+                    return 'no';
+                }
+            }
+            return raw;
+        }
+
+        function currentAnswerValues(question) {
+            if (!question) {
+                return [];
+            }
+            if (question.question_type === 'discussion' || question.question_type === 'repeatable') {
+                const leftover = ($(`#q_${question.id}`).val() || '').trim();
+                return [...(interviewTurns[question.id] || []), leftover].filter(Boolean);
+            }
+            if (question.question_type === 'multiple_choice') {
+                const selected = [];
+                $(`input[name="question_${question.id}"]:checked`).each(function() {
+                    selected.push($(this).val());
+                });
+                return selected;
+            }
+            if (['boolean', 'single_choice', 'rating'].includes(question.question_type)) {
+                const selected = $(`input[name="question_${question.id}"]:checked`).val();
+                return selected ? [selected] : [];
+            }
+            const text = ($(`#q_${question.id}`).val() || '').trim();
+            return text ? [text] : [];
+        }
+
+        function isQuestionShown(question, seen) {
+            const parentId = Number(question?.show_if_question_id || 0);
+            if (!parentId) {
+                return true;
+            }
+            seen = seen || new Set();
+            const id = Number(question.id);
+            if (seen.has(id)) {
+                return false;
+            }
+            seen.add(id);
+            const parent = questions.find((row) => Number(row.id) === parentId);
+            if (!parent || !isQuestionShown(parent, seen)) {
+                return false;
+            }
+            const have = currentAnswerValues(parent).map((value) => normalizeToken(parent.question_type, value)).filter(Boolean);
+            if (!have.length) {
+                return false;
+            }
+            const expected = String(question.show_if_answer || '').split(',').map((row) => normalizeToken(parent.question_type, row.trim())).filter(Boolean);
+            if (!expected.length) {
+                return true;
+            }
+            return expected.some((want) => have.includes(want));
+        }
+
+        function visibleIndexes() {
+            return questions.map((question, index) => isQuestionShown(question) ? index : null).filter((index) => index !== null);
+        }
+
+        function nextVisibleIndex(from, direction) {
+            const shown = visibleIndexes();
+            if (direction > 0) {
+                return shown.find((index) => index > from);
+            }
+            return [...shown].reverse().find((index) => index < from);
+        }
         
         $(document).ready(function() {
             if (!surveyContactId) {
@@ -187,8 +272,15 @@
             // Load survey data
             loadSurvey();
             
+            $('#add-more-btn').on('click', function() {
+                addInterviewTurn();
+            });
+            
             // Form navigation
             $('#next-btn').on('click', function() {
+                if (isInterview(questions[currentQuestionIndex])) {
+                    addInterviewTurn();
+                }
                 if (validateCurrentQuestion()) {
                     showNextQuestion();
                 }
@@ -197,10 +289,18 @@
             $('#prev-btn').on('click', function() {
                 showPreviousQuestion();
             });
+
+            $('#questions-container').on('change', 'input, textarea, select', function() {
+                updateNavigationButtons();
+                updateProgress();
+            });
             
             // Form submission
             $('#survey-form').on('submit', function(e) {
                 e.preventDefault();
+                if (isInterview(questions[currentQuestionIndex])) {
+                    addInterviewTurn();
+                }
                 if (validateCurrentQuestion()) {
                     submitSurvey();
                 }
@@ -219,6 +319,7 @@
                     setupSurvey(data);
                     if (data.call_sid) {
                         currentCallId = data.call_sid;
+                        $('#call-status-block').show();
                         startCallStatusPolling();
                     }
                 })
@@ -259,6 +360,7 @@
             $('#loading-container').hide();
             $('#survey-form-container').show();
             
+            updateNavigationButtons();
             updateProgress();
         }
         
@@ -271,9 +373,30 @@
                     inputHtml = `<input type="text" class="form-control" name="question_${question.id}" id="q_${question.id}" ${question.required ? 'required' : ''}>`;
                     break;
                     
-                case 'paragraph':
-                    inputHtml = `<textarea class="form-control" name="question_${question.id}" id="q_${question.id}" rows="3" ${question.required ? 'required' : ''}></textarea>`;
-                    break;
+            case 'paragraph':
+            case 'discussion':
+            case 'repeatable':
+                inputHtml = `<textarea class="form-control" name="question_${question.id}" id="q_${question.id}" rows="3"></textarea>`;
+                if (question.question_type === 'discussion') {
+                    inputHtml = `<p class="text-muted small">Talk this through. Add more until you are happy it was fully covered, then tap That’s all.</p>
+                        <ul class="list-unstyled small" id="turns_${question.id}"></ul>` + inputHtml;
+                } else if (question.question_type === 'repeatable') {
+                    inputHtml = `<p class="text-muted small">Add each item. When you have no more, tap That’s all.</p>
+                        <ul class="list-unstyled small" id="turns_${question.id}"></ul>` + inputHtml;
+                }
+                break;
+            case 'boolean':
+                inputHtml = `<div class="mt-2">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="radio" name="question_${question.id}" id="q_${question.id}_yes" value="yes" ${question.required ? 'required' : ''}>
+                        <label class="form-check-label" for="q_${question.id}_yes">Yes</label>
+                    </div>
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="radio" name="question_${question.id}" id="q_${question.id}_no" value="no" ${question.required ? 'required' : ''}>
+                        <label class="form-check-label" for="q_${question.id}_no">No</label>
+                    </div>
+                </div>`;
+                break;
                     
                 case 'single_choice':
                     inputHtml = '<div class="mt-2">';
@@ -339,47 +462,76 @@
         }
         
         function showNextQuestion() {
-            // Hide current question
+            const next = nextVisibleIndex(currentQuestionIndex, 1);
+            if (next == null) {
+                return;
+            }
             $(`#question-${currentQuestionIndex}`).hide();
-            
-            // Show next question
-            currentQuestionIndex++;
+            currentQuestionIndex = next;
             $(`#question-${currentQuestionIndex}`).show();
-            
-            // Update navigation buttons
             updateNavigationButtons();
             updateProgress();
         }
         
         function showPreviousQuestion() {
-            // Hide current question
+            const prev = nextVisibleIndex(currentQuestionIndex, -1);
+            if (prev == null) {
+                return;
+            }
             $(`#question-${currentQuestionIndex}`).hide();
-            
-            // Show previous question
-            currentQuestionIndex--;
+            currentQuestionIndex = prev;
             $(`#question-${currentQuestionIndex}`).show();
-            
-            // Update navigation buttons
             updateNavigationButtons();
             updateProgress();
         }
         
         function updateNavigationButtons() {
-            // Enable/disable Previous button
-            $('#prev-btn').prop('disabled', currentQuestionIndex === 0);
-            
-            // Show/hide Next and Submit buttons
-            if (currentQuestionIndex === questions.length - 1) {
+            const current = questions[currentQuestionIndex];
+            const interview = isInterview(current);
+            const shown = visibleIndexes();
+            $('#prev-btn').prop('disabled', shown[0] === currentQuestionIndex);
+            $('#add-more-btn').toggle(interview);
+            if (shown[shown.length - 1] === currentQuestionIndex) {
                 $('#next-btn').hide();
-                $('#submit-btn').show();
+                $('#submit-btn').show().text(interview ? 'That’s all' : 'Submit');
             } else {
-                $('#next-btn').show();
+                $('#next-btn').show().html(interview ? 'That’s all' : 'Next <i class="fas fa-arrow-right"></i>');
                 $('#submit-btn').hide();
             }
         }
+
+        function addInterviewTurn() {
+            const currentQuestion = questions[currentQuestionIndex];
+            if (!isInterview(currentQuestion)) {
+                return;
+            }
+            const field = $(`#q_${currentQuestion.id}`);
+            const text = (field.val() || '').trim();
+            if (!text) {
+                return;
+            }
+            interviewTurns[currentQuestion.id] = interviewTurns[currentQuestion.id] || [];
+            interviewTurns[currentQuestion.id].push(text);
+            field.val('');
+            renderInterviewTurns(currentQuestion.id);
+        }
+
+        function renderInterviewTurns(id) {
+            const turns = interviewTurns[id] || [];
+            const list = $(`#turns_${id}`);
+            if (!list.length) {
+                return;
+            }
+            list.empty();
+            turns.forEach((text, index) => {
+                list.append(`<li>${index + 1}. ${$('<div>').text(text).html()}</li>`);
+            });
+        }
         
         function updateProgress() {
-            const progress = ((currentQuestionIndex + 1) / questions.length) * 100;
+            const shown = visibleIndexes();
+            const at = Math.max(0, shown.indexOf(currentQuestionIndex));
+            const progress = shown.length ? ((at + 1) / shown.length) * 100 : 0;
             $('#survey-progress').css('width', `${progress}%`).attr('aria-valuenow', progress);
         }
         
@@ -399,7 +551,12 @@
                 case 'date':
                     isValid = $(`#q_${currentQuestion.id}`).val().trim() !== '';
                     break;
-                    
+                case 'discussion':
+                case 'repeatable':
+                    isValid = ((interviewTurns[currentQuestion.id] || []).length > 0)
+                        || $(`#q_${currentQuestion.id}`).val().trim() !== '';
+                    break;
+                case 'boolean':
                 case 'single_choice':
                 case 'rating':
                     isValid = $(`input[name="question_${currentQuestion.id}"]:checked`).length > 0;
@@ -436,16 +593,30 @@
             const answers = [];
             
             questions.forEach(question => {
+                if (!isQuestionShown(question)) {
+                    return;
+                }
                 let answerData = null;
                 let answerText = '';
                 
                 switch (question.question_type) {
+                    case 'discussion':
+                    case 'repeatable': {
+                        const leftover = $(`#q_${question.id}`).val().trim();
+                        const turns = [...(interviewTurns[question.id] || [])];
+                        if (leftover) {
+                            turns.push(leftover);
+                        }
+                        answerText = turns.join('\n\n');
+                        answerData = { mode: question.question_type, turns };
+                        break;
+                    }
                     case 'text':
                     case 'paragraph':
                     case 'date':
                         answerText = $(`#q_${question.id}`).val().trim();
                         break;
-                        
+                    case 'boolean':
                     case 'single_choice':
                     case 'rating':
                         const selectedValue = $(`input[name="question_${question.id}"]:checked`).val();
@@ -546,11 +717,11 @@
             if (!currentCallId) return;
 
             try {
+                const token = (typeof appState !== 'undefined' && appState.apiToken) ? appState.apiToken : '';
+                const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
                 const response = await fetch(`/api/bare/call/${currentCallId}/end`, {
                     method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${appState.apiToken}`
-                    }
+                    headers
                 });
 
                 if (!response.ok) {
@@ -575,10 +746,10 @@
             
             const pollInterval = setInterval(async () => {
                 try {
+                    const token = (typeof appState !== 'undefined' && appState.apiToken) ? appState.apiToken : '';
+                    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
                     const response = await fetch(`/api/bare/call/${currentCallId}/status`, {
-                        headers: {
-                            'Authorization': `Bearer ${appState.apiToken}`
-                        }
+                        headers
                     });
 
                     if (!response.ok) throw new Error('Failed to get call status');

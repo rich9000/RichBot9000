@@ -9,7 +9,10 @@ class MediaTrigger extends Model
         'richbot_id',
         'type',
         'prompt',
+        'match_mode',
+        'target_type',
         'action',
+        'details',
     ];
 
     public function richbot()

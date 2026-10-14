@@ -4,55 +4,72 @@ namespace App\Http\Controllers;
 
 use App\Models\Tool;
 use App\Models\Parameter;
+use App\Services\Tools\CatalogAccess;
+use App\Services\Tools\ToolDispatcher;
 use Illuminate\Http\Request;
-use App\Services\Executors\BaseToolsExecutor;
-use App\Services\Executors\ContactExecutor;
-use App\Services\ToolExecutor;
-use App\Services\CodingExecutor;
-use App\Services\Executors\SurveyExecutor;
-use App\Services\Executors\RainbowExecutor;
-use App\Services\Executors\RainbowDashboardTicketExecutor;
-use App\Services\Executors\RainbowKnowledgeBaseExecutor;
-use Illuminate\Support\Facades\Log;
 
 class ToolController extends Controller
 {
-    // Fetch all tools with their parameters and groups
     public function index(Request $request)
     {
-
-
         $user = $request->user();
 
-        
+        if ($request->boolean('picker')) {
+            $tools = CatalogAccess::isCatalogAdmin($user)
+                ? Tool::query()->orderBy('name')->get(['id', 'name', 'description', 'source', 'executor_class', 'executor_method'])
+                : CatalogAccess::accessibleTools($user)->get(['id', 'name', 'description', 'source', 'executor_class', 'executor_method']);
+            $tools->load(['parameters' => function ($query) {
+                $query->select('id', 'tool_id', 'name', 'type', 'description', 'required');
+            }]);
 
-        if($user->hasRole('admin') || $user->hasRole('tools_admin')){
-            $tools = Tool::with(['parameters', 'groups','assistants'])->get();
-        }else{
+            return response()->json($tools->map(function (Tool $tool) {
+                return [
+                    'id' => $tool->id,
+                    'name' => $tool->name,
+                    'description' => $tool->description,
+                    'source' => $tool->source ?: 'native',
+                    'executor_class' => $tool->executor_class,
+                    'executor_method' => $tool->executor_method,
+                    'parameters' => $tool->parameterRows()->map(fn ($param) => [
+                        'name' => $param->name,
+                        'type' => $param->type,
+                        'description' => $param->description,
+                        'required' => (bool) $param->required,
+                    ])->values(),
+                ];
+            })->values());
+        }
 
-
-            foreach($user->toolGroups as $tool_group){
-                foreach($tool_group->tools()->with('parameters', 'groups', 'assistants')->get() as $tool){
-                    $tools[] = $tool;
-                }
-            }
-
-            
+        if (CatalogAccess::isCatalogAdmin($user)) {
+            $tools = Tool::with(['parameters', 'groups', 'assistants'])->get();
+        } else {
+            $tools = CatalogAccess::accessibleTools($user)->with('assistants')->get();
         }
 
         return response()->json($tools);
     }
 
-    // Fetch a specific tool by ID
-    public function show($id)
+    public function show(Request $request, $id)
     {
-        $tool = Tool::with(['parameters', 'groups'])->findOrFail($id);
+        $user = $request->user();
+        $allowed = CatalogAccess::isCatalogAdmin($user)
+            || CatalogAccess::mayAttachTool($user, (int) $id)
+            || CatalogAccess::usableAssistantsQuery($user)->whereHas('tools', fn ($q) => $q->where('tools.id', $id))->exists();
+        if (! $allowed) {
+            abort(404);
+        }
+        $tool = Tool::with(['parameters', 'groups', 'assistants:id,name'])->findOrFail($id);
+        if (! CatalogAccess::isCatalogAdmin($user)) {
+            $usableIds = CatalogAccess::usableAssistantsQuery($user)->pluck('id');
+            $tool->setRelation('assistants', $tool->assistants->whereIn('id', $usableIds)->values());
+        }
+
         return response()->json($tool);
     }
 
-    // Create a new tool with parameters and groups
     public function store(Request $request)
     {
+        $this->ensureCatalogAdmin($request);
         $validatedData = $request->validate([
             'name' => 'required|string|max:255',
             'description' => 'required|string',
@@ -63,13 +80,14 @@ class ToolController extends Controller
             'parameters.*.description' => 'nullable|string',
             'parameters.*.required' => 'required|boolean',
             'group_ids' => 'nullable|array',
-            'group_ids.*' => 'exists:tool_groups,id'
+            'group_ids.*' => 'exists:tool_groups,id',
         ]);
 
         $tool = Tool::create([
             'name' => $validatedData['name'],
             'description' => $validatedData['description'],
             'strict' => $validatedData['strict'],
+            'source' => 'native',
         ]);
 
         foreach ($validatedData['parameters'] as $paramData) {
@@ -88,9 +106,9 @@ class ToolController extends Controller
         return response()->json(['message' => 'Tool created successfully', 'tool' => $tool->load(['parameters', 'groups'])], 201);
     }
 
-    // Update an existing tool and its parameters and groups
     public function update(Request $request, $id)
     {
+        $this->ensureCatalogAdmin($request);
         $tool = Tool::findOrFail($id);
 
         $validatedData = $request->validate([
@@ -104,27 +122,21 @@ class ToolController extends Controller
             'parameters.*.description' => 'nullable|string',
             'parameters.*.required' => 'required|boolean',
             'group_ids' => 'nullable|array',
-            'group_ids.*' => 'exists:tool_groups,id'
+            'group_ids.*' => 'exists:tool_groups,id',
+            'requires_approval' => 'sometimes|boolean',
         ]);
 
-        $tool->update($validatedData);
+        $tool->update(collect($validatedData)->except(['parameters', 'group_ids'])->all());
 
         if (isset($validatedData['parameters'])) {
             $tool->parameters()->delete();
-
             foreach ($validatedData['parameters'] as $paramData) {
-                if (isset($paramData['id'])) {
-                    // Update existing parameter
-                    $parameter = Parameter::findOrFail($paramData['id']);
-                    $parameter->update($paramData);
-                } else {
-                    // Check for existing parameter
-                    $existingParameter = $tool->parameters()->where('name', $paramData['name'])->first();
-                    if (!$existingParameter) {
-                        // Create a new parameter if it doesn't exist
-                        $tool->parameters()->create($paramData);
-                    }
-                }
+                $tool->parameters()->create([
+                    'name' => $paramData['name'],
+                    'type' => $paramData['type'],
+                    'description' => $paramData['description'] ?? null,
+                    'required' => $paramData['required'],
+                ]);
             }
         }
 
@@ -135,133 +147,69 @@ class ToolController extends Controller
         return response()->json(['message' => 'Tool updated successfully', 'tool' => $tool->load(['parameters', 'groups'])]);
     }
 
-    // Delete a tool and its parameters
     public function destroy($id)
     {
+        $this->ensureCatalogAdmin(request());
         $tool = Tool::findOrFail($id);
         $tool->delete();
 
         return response()->json(['message' => 'Tool deleted successfully']);
     }
 
-    // Remove a specific parameter from a tool
     public function deleteParameter($toolId, $paramId)
     {
+        $this->ensureCatalogAdmin(request());
         $parameter = Parameter::where('tool_id', $toolId)->findOrFail($paramId);
         $parameter->delete();
 
         return response()->json(['message' => 'Parameter deleted successfully']);
     }
 
-    // Test a tool with provided parameters
     public function testTool(Request $request, $id)
     {
+        $this->ensureCatalogAdmin($request);
         $tool = Tool::with(['parameters'])->findOrFail($id);
-        
-        // Validate the request parameters
+
         $validationRules = [];
-        $tool_parameters = $tool->parameters()->get();
-
-        Log::info('[ToolController][TESTING TOOL] Testing tool', [
-            'tool_id' => $tool->id,
-            'tool_name' => $tool->name,
-            'tool_parameters' => $tool_parameters ? $tool_parameters->toArray() : 'null',
-            'parameters_count' => $tool_parameters ? $tool_parameters->count() : 0
-        ]);
-        Log::info('[ToolController][TESTING TOOL] Request parameters', [
-            'request' => $request->all()
-        ]);
-
-   
-
-        // Ensure parameters are loaded
-        if (!$tool->parameters || $tool->parameters->isEmpty()) {
-            // Try to reload the relationship
-            $tool->load('parameters');
-        }
-
-
-        foreach ($tool_parameters as $parameter) {
+        foreach ($tool->parameters as $parameter) {
             $rule = $parameter->required ? 'required' : 'nullable';
             $validationRules["parameters.{$parameter->name}"] = $rule;
         }
-        
-        $validatedData = $request->validate($validationRules);
-        
+        $validatedData = $validationRules
+            ? $request->validate($validationRules)
+            : ['parameters' => $request->input('parameters', [])];
+
         try {
-            // Convert tool name to method name (handle spaces, hyphens, etc.)
-            $methodName = strtolower(str_replace([' ', '-'], '_', $tool->name));
-            
-            // Initialize executors in order of preference
-            $executors = [
-                new BaseToolsExecutor($request->user()),
-                new ContactExecutor($request->user()),
-                new ToolExecutor($request->user()),
-                new CodingExecutor($request->user()),
-                new SurveyExecutor($request->user()),
-                new RainbowExecutor($request->user()),
-                new RainbowDashboardTicketExecutor($request->user()),
-                new RainbowKnowledgeBaseExecutor($request->user()),
-            ];
-            
-            $toolExecutor = null;
-            $executorClass = null;
-            
-            // Find the first executor that has the method
-            foreach ($executors as $executor) {
-                if (method_exists($executor, $methodName)) {
-                    $toolExecutor = $executor;
-                    $executorClass = get_class($executor);
-                    break;
-                }
-            }
-            
-            if (!$toolExecutor) {
-                return response()->json([
-                    'success' => false,
-                    'error' => "Tool method '{$methodName}' not found in any executor"
-                ], 400);
-            }
+            $dispatcher = app(ToolDispatcher::class);
+            $result = $dispatcher->execute(
+                $tool->executor_method ?: $tool->name,
+                $request->user(),
+                $validatedData['parameters'] ?? [],
+                null,
+                null,
+                null,
+                true
+            );
 
-            Log::info('[ToolController][FUNCTION CALLING] Executing method', [
-                'tool_name' => $tool->name,
-                'method_name' => $methodName,
-                'executor_class' => $executorClass,
-                'parameters' => $validatedData['parameters'] ?? []
-            ]);
-
-            // Execute the tool
-            $result = $toolExecutor->$methodName($validatedData['parameters'] ?? []);
-            
-            Log::info('[ToolController][RESULT] Tool execution result', [
-                'result' => $result,
-                'result_type' => gettype($result),
-                'result_class' => is_object($result) ? get_class($result) : 'not_object'
-            ]);
-            
             return response()->json([
                 'success' => true,
                 'result' => $result,
                 'tool_name' => $tool->name,
-                'method_name' => $methodName,
-                'executor_class' => $executorClass,
-                'parameters_used' => $validatedData['parameters'] ?? []
+                'method_name' => $dispatcher->methodNameForTool($tool),
+                'parameters_used' => $validatedData['parameters'] ?? [],
             ]);
-            
         } catch (\Exception $e) {
-            Log::error('[ToolController][ERROR] Tool execution failed', [
-                'tool_id' => $tool->id,
-                'tool_name' => $tool->name,
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
-            ]);
-            
             return response()->json([
                 'success' => false,
-                'error' => $e->getMessage()
+                'error' => $e->getMessage(),
             ], 500);
         }
     }
+
+    private function ensureCatalogAdmin(Request $request): void
+    {
+        if (! CatalogAccess::isCatalogAdmin($request->user())) {
+            abort(403, 'Catalog admin required.');
+        }
+    }
 }
-
-

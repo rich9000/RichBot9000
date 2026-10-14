@@ -11,10 +11,16 @@ use App\Console\Commands\BareWebsocketRelay;
 class ConnectionExecutor
 {
     private $auth_user_id = 1;
+    private $conversation;
 
     public function __construct()
     {
         $this->auth_user_id = 1;
+    }
+
+    public function setConversation($conversation)
+    {
+        $this->conversation = $conversation;
     }
 
     /**
@@ -23,7 +29,7 @@ class ConnectionExecutor
     public function end_conversation($arguments)
     {
         try {
-            $conversationId = $arguments['conversation_id'] ?? null;
+            $conversationId = $arguments['conversation_id'] ?? $this->conversation?->id ?? null;
             $reason = $arguments['reason'] ?? 'User requested end of conversation';
 
             if (!$conversationId) {
@@ -47,7 +53,7 @@ class ConnectionExecutor
             $conversation->save();
 
             // Close WebSocket connections
-            $this->close_connections($conversationId);
+            $this->close_connections(['conversation_id' => $conversationId]);
 
             Log::info("[CONNECTION EXECUTOR] Conversation ended", [
                 'conversation_id' => $conversationId,
@@ -72,13 +78,19 @@ class ConnectionExecutor
         }
     }
 
+    public function end_websocket_connection($arguments)
+    {
+        $arguments['conversation_id'] = $arguments['conversation_id'] ?? $this->conversation?->id ?? null;
+        return $this->close_connections($arguments);
+    }
+
     /**
      * Close all WebSocket connections for a conversation
      */
     public function close_connections($arguments)
     {
         try {
-            $conversationId = $arguments['conversation_id'] ?? null;
+            $conversationId = $arguments['conversation_id'] ?? $this->conversation?->id ?? null;
 
             if (!$conversationId) {
                 return [

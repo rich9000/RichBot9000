@@ -19,12 +19,55 @@ class OpenAIAssistant
     public $has_tool_calls = false;
     public $tool_call_id = null;
 
+    private ?string $chatBaseUrl = null;
+    private ?string $chatApiKey = null;
+    private array $chatHeaders = [];
+
     public function __construct()
     {
         $this->client = new Client();
         $this->apiKey = env('OPENAI_API_KEY');
         $this->base_url = 'https://api.openai.com/v1';
         $this->version_header = 'OpenAI-Beta: assistants=v1';
+    }
+
+    public function forProvider(string $provider): self
+    {
+        if ($provider === 'cortana') {
+            $cortana = config('services.cortana');
+            $this->chatBaseUrl = rtrim((string) ($cortana['base_url'] ?? ''), '/');
+            $this->chatApiKey = (string) ($cortana['api_key'] ?? '');
+            $this->chatHeaders = array_filter([
+                'CF-Access-Client-Id' => $cortana['cf_access_client_id'] ?? null,
+                'CF-Access-Client-Secret' => $cortana['cf_access_client_secret'] ?? null,
+            ]);
+
+            return $this;
+        }
+
+        if ($provider === 'rich_office') {
+            $office = config('services.rich_office');
+            $this->chatBaseUrl = rtrim((string) ($office['base_url'] ?? ''), '/');
+            $this->chatApiKey = (string) ($office['api_key'] ?? 'ollama');
+            $this->chatHeaders = [];
+
+            return $this;
+        }
+
+        $this->chatBaseUrl = null;
+        $this->chatApiKey = null;
+        $this->chatHeaders = [];
+
+        return $this;
+    }
+
+    private function chatRequestHeaders(string $accept): array
+    {
+        return array_merge([
+            'Authorization' => 'Bearer '.($this->chatApiKey ?: $this->apiKey),
+            'Content-Type' => 'application/json',
+            'Accept' => $accept,
+        ], $this->chatHeaders);
     }
 
     private function send_get_request($route)
@@ -76,32 +119,52 @@ class OpenAIAssistant
 
 
 
-        // Step 2: Call OpenAI API to generate the image
-        $apiKey = env('OPENAI_API_KEY');
+        $sizeMap = [
+            '256x256' => '1024x1024',
+            '512x512' => '1024x1024',
+            '1024x1792' => '1024x1536',
+            '1792x1024' => '1536x1024',
+        ];
+        $size = $sizeMap[$size] ?? ($size ?: '1024x1024');
+
+        TokenBudget::assertCanSpend();
 
         $response = $this->client->post('https://api.openai.com/v1/images/generations', [
             'headers' => [
                 'Authorization' => 'Bearer ' . $this->apiKey,
                 'Content-Type' => 'application/json',
                 'Accept' => 'application/json',
-                'OpenAI-Beta' => 'assistants=v2',
             ],
-            'json' => ['prompt' => $prompt,
-            'n' => 1,  // Number of images to generate
-            'size' => $size]
+            'json' => [
+                'model' => 'gpt-image-1',
+                'prompt' => $prompt,
+                'n' => 1,
+                'size' => $size,
+            ]
         ]);
 
         $responseBody = json_decode($response->getBody(), true);
+        UsageRecorder::recordImages(
+            'gpt-image-1',
+            count($responseBody['data'] ?? []),
+            'OpenAIAssistant::generateImage',
+            ['usage' => $responseBody['usage'] ?? null]
+        );
+        $image = $responseBody['data'][0] ?? [];
 
-        $imageUrl = $responseBody['data'][0]['url'];
+        if (!empty($image['url'])) {
+            \Log::info("OpenAIAssistant generate image url {$image['url']}");
+            return $image['url'];
+        }
 
-        \Log::info("OpenAIAssistan generate image url $imageUrl");
+        if (!empty($image['b64_json'])) {
+            $path = storage_path('app/tmp_openai_image_' . uniqid('', true) . '.png');
+            file_put_contents($path, base64_decode($image['b64_json']));
+            \Log::info("OpenAIAssistant generate image saved to $path");
+            return $path;
+        }
 
-        //exit;
-
-        return $imageUrl;
-
-
+        throw new \Exception('OpenAI image generation returned no image data');
     }
 
 
@@ -111,6 +174,147 @@ class OpenAIAssistant
 
 
 
+
+    public function chatCompletions(array $payload): array
+    {
+        TokenBudget::assertCanSpend();
+        try {
+            $response = $this->client->post(($this->chatBaseUrl ?: $this->base_url).'/chat/completions', [
+                'headers' => $this->chatRequestHeaders('application/json'),
+                'json' => $payload,
+                'timeout' => 120,
+            ]);
+        } catch (RequestException $e) {
+            throw $this->wrapChatException($e);
+        }
+
+        $decoded = json_decode((string) $response->getBody(), true);
+        if (!is_array($decoded)) {
+            throw new \Exception('OpenAI chat completions returned invalid JSON.');
+        }
+
+        UsageRecorder::recordChat(
+            $decoded['usage'] ?? null,
+            $payload['model'] ?? ($decoded['model'] ?? null),
+            'OpenAIAssistant::chatCompletions'
+        );
+
+        return $decoded;
+    }
+
+    private function wrapChatException(RequestException $e): \RuntimeException
+    {
+        $body = '';
+        if ($e->hasResponse()) {
+            $body = (string) $e->getResponse()->getBody();
+        }
+        $decoded = json_decode($body, true);
+        $apiMessage = $decoded['error']['message'] ?? null;
+        $message = $apiMessage ?: $e->getMessage();
+        Log::error('OpenAI chat completions failed', [
+            'status' => $e->hasResponse() ? $e->getResponse()->getStatusCode() : null,
+            'error' => $message,
+            'body' => $body,
+        ]);
+
+        return new \RuntimeException($message, (int) $e->getCode(), $e);
+    }
+
+    public function chatCompletionsStream(array $payload, callable $onDelta): array
+    {
+        $payload['stream'] = true;
+        $payload['stream_options'] = array_merge(
+            is_array($payload['stream_options'] ?? null) ? $payload['stream_options'] : [],
+            ['include_usage' => true]
+        );
+        TokenBudget::assertCanSpend();
+        try {
+            $response = $this->client->post(($this->chatBaseUrl ?: $this->base_url).'/chat/completions', [
+                'headers' => $this->chatRequestHeaders('text/event-stream'),
+                'json' => $payload,
+                'stream' => true,
+                'timeout' => 180,
+            ]);
+        } catch (RequestException $e) {
+            throw $this->wrapChatException($e);
+        }
+
+        $assembled = [
+            'role' => 'assistant',
+            'content' => '',
+            'tool_calls' => [],
+        ];
+        $streamUsage = null;
+        $buffer = '';
+        $body = $response->getBody();
+
+        while (!$body->eof()) {
+            if (connection_aborted()) {
+                break;
+            }
+            $buffer .= $body->read(256);
+            while (($nl = strpos($buffer, "\n")) !== false) {
+                $line = trim(substr($buffer, 0, $nl));
+                $buffer = substr($buffer, $nl + 1);
+                if ($line === '' || !str_starts_with($line, 'data:')) {
+                    continue;
+                }
+                $data = trim(substr($line, 5));
+                if ($data === '[DONE]') {
+                    break 2;
+                }
+                $json = json_decode($data, true);
+                if (is_array($json['usage'] ?? null)) {
+                    $streamUsage = $json['usage'];
+                }
+                $delta = $json['choices'][0]['delta'] ?? [];
+                if (isset($delta['content']) && $delta['content'] !== '') {
+                    $assembled['content'] .= $delta['content'];
+                    $onDelta($delta['content']);
+                }
+                foreach ($delta['tool_calls'] ?? [] as $call) {
+                    $idx = (int) ($call['index'] ?? 0);
+                    if (!isset($assembled['tool_calls'][$idx])) {
+                        $assembled['tool_calls'][$idx] = [
+                            'id' => '',
+                            'type' => 'function',
+                            'function' => ['name' => '', 'arguments' => ''],
+                        ];
+                    }
+                    if (!empty($call['id'])) {
+                        $assembled['tool_calls'][$idx]['id'] = $call['id'];
+                    }
+                    if (!empty($call['type'])) {
+                        $assembled['tool_calls'][$idx]['type'] = $call['type'];
+                    }
+                    if (!empty($call['function']['name'])) {
+                        $assembled['tool_calls'][$idx]['function']['name'] .= $call['function']['name'];
+                    }
+                    if (array_key_exists('arguments', $call['function'] ?? [])) {
+                        $assembled['tool_calls'][$idx]['function']['arguments'] .= $call['function']['arguments'];
+                    }
+                }
+            }
+        }
+
+        if ($assembled['tool_calls']) {
+            ksort($assembled['tool_calls']);
+            $assembled['tool_calls'] = array_values($assembled['tool_calls']);
+        } else {
+            unset($assembled['tool_calls']);
+        }
+        if ($assembled['content'] === '') {
+            $assembled['content'] = null;
+        }
+
+        UsageRecorder::recordChat(
+            $streamUsage,
+            $payload['model'] ?? null,
+            'OpenAIAssistant::chatCompletionsStream'
+        );
+
+        return $assembled;
+    }
 
     public function send_post_request($route, $payload = null)
     {

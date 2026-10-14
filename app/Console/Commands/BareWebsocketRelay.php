@@ -9,20 +9,15 @@ use React\Socket\Connector as ReactConnector;
 use Illuminate\Support\Facades\Log;
 use App\Models\Assistant;
 use App\Services\Logging\OpenAILogger;
-use App\Services\ToolExecutor;
-use App\Services\CodingExecutor;
-use App\Services\Executors\RichBotExecutor;
-use App\Services\Executors\SurveyExecutor;
 use App\Models\User;
-use App\Models\Tool;
-use App\Services\Executors\RainbowExecutor;
-use App\Services\Executors\RainbowKnowledgeBaseExecutor;
-use App\Services\Executors\RainbowDashboardTicketExecutor;
+use App\Services\Tools\ToolDispatcher;
 use App\Models\Conversation;
 use App\Models\AudioFile;
 use App\Models\ConversationPath;
 use App\Services\OpenAISessionMaker;
-use App\Services\Executors\ContactExecutor;
+use App\Services\TokenBudget;
+use App\Services\UsageContext;
+use App\Services\UsageRecorder;
 use Illuminate\Support\Facades\File;
 
 
@@ -148,7 +143,8 @@ class BareWebsocketRelay extends Command
 
         if($this->conversation_id) {
             $this->conversation = Conversation::find($this->conversation_id);
-        } else {
+        }
+        if (!$this->conversation) {
             $this->conversation = Conversation::create([
                 'room' => $this->room,
                 'assistant_id' => $assistantId,
@@ -209,6 +205,13 @@ class BareWebsocketRelay extends Command
 
                 Log::info("[OPENAI RELAY] Connecting to OpenAI WebSocket");
 
+                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : null))) {
+                    Log::warning('[OPENAI RELAY] Token budget depleted, skipping OpenAI', [
+                        'room' => $this->room,
+                    ]);
+                    return;
+                }
+
                 $connector($openaiUrl, [], $openaiHeaders)
                     ->then(function($openaiConn) use ($loop, $initialConfig) {
                         Log::info("[OPENAI RELAY] Connected to OpenAI WebSocket");
@@ -220,6 +223,9 @@ class BareWebsocketRelay extends Command
                         $loop->addPeriodicTimer(2, function() {
                             $timeSinceLastMessage = time() - $this->lastMessageTime;
                             if ($timeSinceLastMessage >= 60) {
+                                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : null))) {
+                                    return;
+                                }
                                 try {
                                     $this->openaiConn->send(json_encode(['type' => 'response.create']));
                                     Log::debug("[OPENAI RELAY] Sent response.create due to inactivity", [
@@ -748,6 +754,28 @@ class BareWebsocketRelay extends Command
                     ]);
                     break;
 
+                case 'conversation.item.input_audio_transcription.completed':
+                    $this->persistTranscript('user', $message);
+                    break;
+
+                case 'response.audio_transcript.done':
+                    $this->persistTranscript('assistant', $message);
+                    break;
+
+                case 'response.done':
+                    UsageContext::using(
+                        $this->conversation?->user_id ? (int) $this->conversation->user_id : null,
+                        $this->conversation?->id,
+                        function () use ($message) {
+                            UsageRecorder::recordRealtime(
+                                $message['response']['usage'] ?? null,
+                                'gpt-4o-mini-realtime-preview',
+                                'BareWebsocketRelay::response.done'
+                            );
+                        }
+                    );
+                    break;
+
                 case 'response.output_item.done':
                     Log::info("[BARE RELAY] Output item done", [
                         'item' => $message['item'],
@@ -944,48 +972,24 @@ class BareWebsocketRelay extends Command
                     'data' => $data
                 ]);
             } else {
-                // Loop through optional objects
-                $optional_objects = [
-                    new ContactExecutor($this->user),
-                    new ToolExecutor($this->user),
-                    new CodingExecutor($this->user),
-                    new SurveyExecutor($this->user),
-                    new RainbowExecutor($this->user),
-                    new RainbowDashboardTicketExecutor($this->conversation),
-                    new RainbowKnowledgeBaseExecutor(),
-                    new RichBotExecutor($this->user),
-                    new BaseToolsExecutor($this->user),
-                    
-                ];
-
-                foreach ($optional_objects as $index => $object) {
-                    $class_name = get_class($object);
-                    if (method_exists($object, $method_name)) {                       
-                        if(method_exists($object, 'setConversation')) {
-                            $object->setConversation($this->conversation);  
-                        }
-
-                        if(method_exists($object, 'setRelayObject')) {
-                            $object->setRelayObject($this);
-                        }
-                       
-                        Log::info('[BareWebsocketRelay][FUNCTION CALLING] Executing method on optional object', [
-                            'class' => $class_name,
-                            'method' => $method_name,
-                            'args' => $method_args
-                        ]);
-
-                        $data = call_user_func([$object, $method_name], $method_args);
-                        
-                        $this->playAudioFile(11);
-
-                        Log::info('[BareWebsocketRelay][FUNCTION CALLING] Optional object method execution completed', [
-                            'class' => $class_name,
-                            'method' => $method_name,
-                            'has_data' => !is_null($data)
-                        ]);
-                        break;
-                    }
+                try {
+                    $assistant = $this->assistant instanceof Assistant ? $this->assistant : ($this->conversation?->assistant);
+                    $user = $this->user instanceof User ? $this->user : ($this->conversation?->user);
+                    $data = app(ToolDispatcher::class)->execute(
+                        $method_name,
+                        $user,
+                        $method_args ?? [],
+                        $assistant,
+                        $this->conversation ?? null,
+                        $this
+                    );
+                    $this->playAudioFile(11);
+                } catch (\Exception $e) {
+                    Log::error('[BareWebsocketRelay][FUNCTION CALLING] Dispatcher failed', [
+                        'error' => $e->getMessage(),
+                        'method' => $method_name,
+                    ]);
+                    $data = ['error' => $e->getMessage()];
                 }
             }
 
@@ -1011,6 +1015,10 @@ class BareWebsocketRelay extends Command
             }
     
             $this->openaiConn->send(json_encode($functionOutput));
+            $playbookUpdate = app(\App\Services\PlaybookVoiceSession::class)->sessionUpdate($this->conversation, $method_name ?? null);
+            if ($playbookUpdate && $this->openaiConn) {
+                $this->openaiConn->send(json_encode($playbookUpdate));
+            }
            
         } catch (\Exception $e) {
             Log::error('[BareWebsocketRelay][FUNCTION CALLING] Function execution failed', [
@@ -1022,6 +1030,20 @@ class BareWebsocketRelay extends Command
         }
 
         return $data;
+    }
+
+    private function persistTranscript(string $role, array $message): void
+    {
+        $text = trim((string) ($message['transcript'] ?? ''));
+        if ($text === '' || !$this->conversation) {
+            return;
+        }
+        $this->conversation->addMessage($role, $text);
+        Log::info('[BARE RELAY] Persisted voice transcript', [
+            'role' => $role,
+            'conversation_id' => $this->conversation->id,
+            'length' => strlen($text),
+        ]);
     }
 
 
@@ -1185,7 +1207,7 @@ class BareWebsocketRelay extends Command
                 'modalities' => ['audio','text'],
                 'instructions' => $this->getInstructions(),
                 'temperature' => 0.8,
-                'tools' => $this->assistant->getRealtimeAssistantTools() ?? [],
+                'tools' => app(\App\Services\PlaybookVoiceSession::class)->mergeTools($this->assistant->getRealtimeAssistantTools() ?? []),
                 'tool_choice' => 'auto',
                 'max_response_output_tokens' => 'inf',
                 'turn_detection' => [
@@ -1228,7 +1250,7 @@ class BareWebsocketRelay extends Command
             'session' => [
                 'model' => $newAssistant->model,
                 'instructions' => $instructions,
-                'tools' => $this->assistant->getRealtimeAssistantTools() ?? [],
+                'tools' => app(\App\Services\PlaybookVoiceSession::class)->mergeTools($this->assistant->getRealtimeAssistantTools() ?? []),
             ]
         ];
 

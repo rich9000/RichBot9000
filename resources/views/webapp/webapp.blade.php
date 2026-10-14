@@ -193,6 +193,25 @@
             display: none !important;
         }
 
+        #live-session-dock {
+            position: sticky;
+            bottom: 0;
+            z-index: 1100;
+            background: #1a1a1a;
+            color: #fff;
+            border-top: 1px solid #444;
+            padding: 0.5rem 1rem;
+        }
+        #live-session-dock .live-session-inner {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+        body.has-live-session-dock .container.main-container {
+            padding-bottom: 4rem;
+        }
+
         /* Layout */
         .container.main-container {
             display: flex;
@@ -714,6 +733,17 @@
         @include('webapp._user_profile')
     </div>
 
+</div>
+
+<div id="live-session-dock" class="hidden" aria-hidden="true">
+    <div class="live-session-inner">
+        <span class="badge bg-success">Live</span>
+        <strong id="live-session-label">Session</strong>
+        <span id="live-session-status" class="small">Active</span>
+        <button type="button" class="btn btn-sm btn-outline-light" id="live-session-open">Open</button>
+        <button type="button" class="btn btn-sm btn-danger" id="live-session-hangup">Hang up</button>
+        <a class="btn btn-sm btn-outline-info ms-auto" href="/app">New UI</a>
+    </div>
 </div>
 
 <script>

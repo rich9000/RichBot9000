@@ -5,6 +5,8 @@ namespace App\Services\Executors;
 use Illuminate\Support\Facades\Http;
 use Exception;
 use Illuminate\Support\Facades\Log;
+use App\Models\User;
+use App\Services\Twilio;
 
 /**
  * BaseToolsExecutor - Basic tools that every assistant could use to gather information
@@ -247,7 +249,7 @@ class BaseToolsExecutor
             ],
             [
                 'name' => 'email_self',
-                'description' => 'Send an email to the current user',
+                'description' => 'Send an email to the signed-in owner only. Do not ask for an address; it always goes to their account email.',
                 'strict' => true,
                 'parameters' => [
                     [
@@ -266,7 +268,7 @@ class BaseToolsExecutor
             ],
             [
                 'name' => 'sms_self',
-                'description' => 'Send an SMS message to the current user',
+                'description' => 'Send an SMS to the signed-in owner only. Do not ask for a phone number; the message always goes to their profile phone.',
                 'strict' => true,
                 'parameters' => [
                     [
@@ -732,17 +734,18 @@ class BaseToolsExecutor
             return ['success' => false, 'error' => 'Missing required parameters: subject, body'];
         }
 
-        if (!$this->user) {
+        $user = $this->actingUser();
+        if (!$user) {
             return ['success' => false, 'error' => 'No authenticated user found'];
         }
 
-        if (!$this->user->email) {
+        if (!$user->email) {
             return ['success' => false, 'error' => 'User does not have an email address configured'];
         }
 
         try {
-            \Mail::raw($body, function ($message) use ($subject) {
-                $message->to($this->user->email)->subject($subject);
+            \Mail::raw($body, function ($mail) use ($subject, $user) {
+                $mail->to($user->email)->subject($subject);
             });
 
             return ['success' => true, 'message' => 'Email sent successfully'];
@@ -752,45 +755,44 @@ class BaseToolsExecutor
     }
 
     /**
-     * Send an SMS message to the current user
+     * Send an SMS message to the current user only.
      */
     public function sms_self($arguments)
     {
-        $message = $arguments['message'] ?? null;
+        $message = $arguments['message'] ?? $arguments['body'] ?? null;
 
         if (!$message) {
             return ['success' => false, 'error' => 'Missing required parameter: message'];
         }
 
-        if (!$this->user) {
+        $user = $this->actingUser();
+        if (!$user) {
             return ['success' => false, 'error' => 'No authenticated user found'];
         }
 
-        if (!$this->user->phone_number) {
-            return ['success' => false, 'error' => 'User does not have a phone number configured'];
+        $phone = $user->phone_number ?: ($user->phone ?? null);
+        if (!$phone) {
+            return ['success' => false, 'error' => 'Your account has no phone number. Add one in your profile to receive texts.'];
         }
 
-        $body = "From: {$this->user->name} {$this->user->email}\n$message";
+        return Twilio::sendSms($phone, $message);
+    }
 
-        $sid = env('TWILIO_SID');
-        $token = env('TWILIO_TOKEN');
-        $twilioNumber = env('TWILIO_FROM');
-
-        $client = new \Twilio\Rest\Client($sid, $token);
-
-        try {
-            $twilioMessage = $client->messages->create(
-                $this->user->phone_number,
-                [
-                    'from' => $twilioNumber,
-                    'body' => $body,
-                ]
-            );
-
-            return ['success' => true, 'message' => 'SMS sent successfully'];
-        } catch (Exception $e) {
-            return ['success' => false, 'error' => 'Failed to send SMS: ' . $e->getMessage()];
+    private function actingUser(): ?User
+    {
+        if ($this->user instanceof User) {
+            return $this->user;
         }
+        if (is_numeric($this->user) && (int) $this->user > 0) {
+            return User::find((int) $this->user);
+        }
+        $fromConversation = $this->conversation->user ?? null;
+        if ($fromConversation instanceof User) {
+            return $fromConversation;
+        }
+        $auth = auth()->user();
+
+        return $auth instanceof User ? $auth : null;
     }
 
     /**

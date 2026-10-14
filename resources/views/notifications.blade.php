@@ -107,8 +107,14 @@
             </div>
         </div>
 
+        <p class="text-center mt-4 mb-2">
+            <a href="/terms">Terms of Service</a>
+            &nbsp;·&nbsp;
+            <a href="/privacy">Privacy Policy</a>
+        </p>
+
         <!-- Privacy Policy -->
-        <div class="text-center mt-4">
+        <div class="text-center mt-2">
             <button class="btn btn-secondary" type="button" data-toggle="collapse" data-target="#privacyPolicy" aria-expanded="false" aria-controls="privacyPolicy">
                 Show Privacy Policy
             </button>

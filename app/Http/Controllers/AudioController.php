@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Services\OpenAIAssistant;
+use App\Services\UsageRecorder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
+use App\Services\TokenBudget;
 use GuzzleHttp\Client;
 use FFMpeg;
 use Symfony\Component\Process\Process;
@@ -103,6 +105,7 @@ class AudioController extends Controller
 
     private function transcribeAudio($path)
     {
+        TokenBudget::assertCanSpend();
         $client = new Client();
 
         $response = $client->post('https://api.openai.com/v1/audio/transcriptions', [
@@ -123,6 +126,11 @@ class AudioController extends Controller
         ]);
 
         $result = json_decode($response->getBody(), true);
+        UsageRecorder::recordTranscription(
+            'whisper-1',
+            UsageRecorder::audioMsFromFile($this->audio_folder.$path),
+            'AudioController::transcribeAudio'
+        );
         return $result['text'] ?? 'Transcription failed';
     }
 

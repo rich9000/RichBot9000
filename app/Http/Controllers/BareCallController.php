@@ -3,10 +3,15 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 use App\Models\Conversation;
+use App\Models\ConversationPath;
 use App\Models\Assistant;
+use App\Models\PhoneNumber;
+use App\Support\BackgroundArtisan;
 use Twilio\TwiML\VoiceResponse;
 use Twilio\Jwt\ClientToken;
 use Twilio\Jwt\AccessToken;
@@ -29,7 +34,7 @@ class BareCallController extends Controller
     {
 
         $validated = $request->validate([
-            'phone_number' => 'required|string',
+            'phone_number' => 'nullable|string',
             'additional_phones' => 'nullable|array',
             'additional_phones.*' => 'string',
             'room' => 'nullable|string',
@@ -38,112 +43,125 @@ class BareCallController extends Controller
             'pipeline_id' => 'nullable|exists:pipelines,id',
             'conversation_path_id' => 'nullable|exists:conversation_paths,id',
             'contact_id' => 'nullable|exists:contacts,id',
+            'prompt' => 'nullable|string',
             'add_monitor' => 'nullable|boolean',
-            'record_call' => 'nullable|boolean'
+            'record_call' => 'nullable|boolean',
+            'from_phone_number_id' => 'nullable|integer|exists:phone_numbers,id',
         ]);
 
         
         $conversation = Conversation::create([
             'id' => \Str::uuid(),
-            'title' => 'Bare Call',            
-            'type' => 'phone_call', // or other type as needed
-            'status' => 'active',                        
+            'title' => 'Bare Call',
+            'type' => 'phone_call',
+            'status' => 'active',
+            'user_id' => $request->user()?->id,
+            'assistant_id' => $validated['assistant_id'] ?? null,
+            'conversation_path_id' => $validated['conversation_path_id'] ?? null,
+            'prompt' => $validated['prompt'] ?? null,
         ]);
 
         $room = $validated['room'] ?? uniqid('call_');
 
-        $conversation->room = $room;          
+        $conversation->room = $room;
+
+        if (!empty($validated['prompt'])) {
+            $conversation->addMessage('prompt', $validated['prompt']);
+        }
 
         $conversation->addToPathState('start_call',$validated);
+        if (!empty($validated['record_call'])) {
+            $conversation->addToPathState('monitor_call', [
+                'recordAudio' => true,
+                'startInteractive' => false,
+                'assistantId' => null,
+            ]);
+        }
         $conversation->save();
 
-
+        $ticket = Str::random(48);
+        Cache::put('voice_ticket:'.$ticket, [
+            'user_id' => $request->user()?->id,
+            'conversation_id' => $conversation->id,
+            'room' => $room,
+        ], now()->addMinutes(30));
 
         try {
-            // Format main phone number
-            $phoneNumber = $this->formatPhoneNumber($validated['phone_number']);
-            
-            // Generate room name if not provided
-            
-            if($validated['conversation_path_id']){
+            $phoneNumber = !empty($validated['phone_number'])
+                ? $this->formatPhoneNumber($validated['phone_number'])
+                : null;
 
+            if (!empty($validated['conversation_path_id'])) {
                 $conversationPath = ConversationPath::find($validated['conversation_path_id']);
                 $conversation->conversationPath()->associate($conversationPath);
                 $conversation->save();
-
-                $conversation->addToPathState('start_call',$validated);
-                $conversation->save();
-
-                $twilio = new \App\Services\Twilio();
-                $call = $twilio->startCallFromConversation($phoneNumber, $conversation->id);
-                Log::info('Started main call', [
-                    'phone_number' => $phoneNumber,
-                    'room' => $room,
-                    'call_sid' => $call->sid
-                ]);
-
-                if (!$call) {
-                    throw new \Exception('Failed to start call');
-                }
-
-               
-            } else {
-
-    // Start the main call using Twilio service
-                $twilio = new \App\Services\Twilio();
-                $call = $twilio->startCallFromConversation($phoneNumber, $conversation->id);
-                Log::info('Started main call', [
-                    'phone_number' => $phoneNumber,
-                    'room' => $room,
-                    'call_sid' => $call->sid
-                ]);
-
-                if (!$call) {
-                    throw new \Exception('Failed to start call');
-                }
-
             }
 
+            $twilio = new \App\Services\Twilio();
+            $fromNumber = PhoneNumber::callerIdFor(
+                $request->user(),
+                isset($validated['from_phone_number_id']) ? (int) $validated['from_phone_number_id'] : null
+            );
+            $call = null;
+            if ($phoneNumber) {
+                $call = $twilio->startCallFromConversation($phoneNumber, $conversation->id, $fromNumber);
+                Log::info('Started main call', [
+                    'phone_number' => $phoneNumber,
+                    'room' => $room,
+                    'call_sid' => $call->sid ?? null
+                ]);
+                if (!$call) {
+                    throw new \Exception('Failed to start call');
+                }
+            }
 
-           
-
-            // Get contact's phone number if contact_id is provided
             $additionalPhones = $validated['additional_phones'] ?? [];
             if (!empty($validated['contact_id'])) {
                 $contact = \App\Models\Contact::find($validated['contact_id']);
-                if ($contact && !in_array($contact->phone, $additionalPhones)) {
-                    $additionalPhones[] = $contact->phone;
+                $contactPhone = $contact?->phone;
+                if ($contactPhone
+                    && (!$phoneNumber || $this->formatPhoneNumber($contactPhone) !== $phoneNumber)
+                    && !in_array($contactPhone, $additionalPhones, true)
+                ) {
+                    $additionalPhones[] = $contactPhone;
                 }
             }
 
-            // Start calls to additional numbers
             $additionalCalls = [];
             foreach ($additionalPhones as $phone) {
                 $formattedPhone = $this->formatPhoneNumber($phone);
-                $additionalCall = $twilio->startCallFromConversation($formattedPhone, $conversation->id);
-
+                $additionalCall = $twilio->startCallFromConversation($formattedPhone, $conversation->id, $fromNumber);
                 Log::info('Started additional call', [
                     'phone_number' => $formattedPhone,
                     'room' => $room,
-                    'call_sid' => $additionalCall->sid
+                    'call_sid' => $additionalCall->sid ?? null
                 ]);
-
                 if ($additionalCall) {
                     $additionalCalls[] = $additionalCall->sid;
                 }
             }
 
-            // Build the command for the assistant process if assistant_id is provided
+            if (!$call && empty($additionalCalls) && empty($validated['assistant_id'])) {
+                throw new \Exception('Need a phone, a contact, or an assistant to start.');
+            }
+
             $process = null;
             if (!empty($validated['assistant_id'])) {
-                $basePath = config('app.base_path');
-                $command = "nohup /usr/bin/php {$basePath}/artisan bare:assistant-v2 $room {$validated['assistant_id']} ";
-             
-
-                // Add logging and get PID
-                $command .= " >> {$basePath}/storage/logs/bare_call_{$room}.log 2>&1 & echo $!";
-                exec($command, $output);
-                $pid = (int)$output[0];
+                $arguments = [
+                    'bare:assistant-v2',
+                    $room,
+                    (string) $validated['assistant_id'],
+                    '--conversation_id='.$conversation->id,
+                ];
+                if ($request->user()?->id) {
+                    $arguments[] = '--user_id='.$request->user()->id;
+                }
+                if (!$phoneNumber && empty($additionalPhones)) {
+                    $arguments[] = '--audio-output-pcm16';
+                }
+                $started = BackgroundArtisan::start('bare_call_'.$room, $arguments);
+                $command = $started['command'];
+                $pid = $started['pid'];
 
                 Log::info('Started bare call assistant process', [
                     'pid' => $pid,
@@ -151,19 +169,17 @@ class BareCallController extends Controller
                 ]);
             }
 
-
+            $callSid = $call->sid ?? ($additionalCalls[0] ?? '');
 
             Log::info('Started bare call process', [
                 'phone_number' => $phoneNumber,
                 'room' => $room,
                 'assistant_id' => $validated['assistant_id'] ?? null,
-                'conversation_id' => $validated['conversation_id'] ?? null,
-                'pipeline_id' => $validated['pipeline_id'] ?? null,
+                'conversation_id' => $conversation->id,
                 'conversation_path_id' => $validated['conversation_path_id'] ?? null,
                 'contact_id' => $validated['contact_id'] ?? null,
                 'additional_phones' => $additionalPhones,
-                'process_id' => $process ? $process->getPid() : null,
-                'call_sid' => $call->sid,
+                'call_sid' => $callSid,
                 'additional_call_sids' => $additionalCalls
             ]);
 
@@ -172,14 +188,15 @@ class BareCallController extends Controller
                 'message' => 'Call started successfully',
                 'data' => [
                     'room' => $room,
+                    'ticket' => $ticket,
                     'phone_number' => $phoneNumber,
                     'assistant_id' => $validated['assistant_id'] ?? null,
-                    'conversation_id' => $validated['conversation_id'] ?? null,
-                    'pipeline_id' => $validated['pipeline_id'] ?? null,
+                    'conversation_id' => $conversation->id,
                     'conversation_path_id' => $validated['conversation_path_id'] ?? null,
                     'contact_id' => $validated['contact_id'] ?? null,
                     'additional_phones' => $additionalPhones,
-                    'call_sid' => $call->sid,
+                    'call_sid' => $callSid,
+                    'call_id' => $callSid,
                     'additional_call_sids' => $additionalCalls
                 ]
             ]);

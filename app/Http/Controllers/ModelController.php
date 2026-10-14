@@ -15,12 +15,22 @@ class ModelController extends Controller
         return response()->json($models);
     }
 
+    public function defaults()
+    {
+        return response()->json([
+            'provider' => config('services.llm.provider', 'openai'),
+            'model' => config('services.llm.model', 'gpt-4o-mini'),
+        ]);
+    }
+
     // Store a newly created model
     public function store(Request $request)
     {
         $validated = $request->validate([
             'type' => 'required|string|max:32',
             'name' => 'required|string|max:128',
+            'provider' => 'nullable|required_with:api_model|string|in:openai,cortana,rich_office',
+            'api_model' => 'nullable|required_with:provider|string|max:128',
         ]);
 
         $model = AiModel::create($validated);
@@ -44,6 +54,8 @@ class ModelController extends Controller
         $validated = $request->validate([
             'type' => 'required|string|max:32',
             'name' => 'required|string|max:128',
+            'provider' => 'nullable|required_with:api_model|string|in:openai,cortana,rich_office',
+            'api_model' => 'nullable|required_with:provider|string|max:128',
         ]);
 
         $model->update($validated);

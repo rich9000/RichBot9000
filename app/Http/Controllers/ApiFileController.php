@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Mail;
+use App\Support\SafeRelativePath;
 
 
 
@@ -62,7 +63,10 @@ class ApiFileController extends Controller
         }
 
         $file = $request->input('file');
-        $file = ltrim($file, '/'); // Prevent path traversal
+        $file = ltrim($file, '/');
+        if ($denied = $this->deniedPath($file)) {
+            return $denied;
+        }
 
         try {
             if ($this->storage->exists($file)) {
@@ -158,7 +162,10 @@ class ApiFileController extends Controller
         }
 
         $directory = $request->input('directory', '/');
-        $directory = ltrim($directory, '/'); // Prevent path traversal
+        $directory = ltrim($directory, '/');
+        if ($denied = $this->deniedPath($directory)) {
+            return $denied;
+        }
 
         try {
             if (!$this->storage->exists($directory)) {
@@ -168,7 +175,10 @@ class ApiFileController extends Controller
                 ], 404);
             }
 
-            $files = $this->storage->files($directory);
+            $files = array_values(array_filter(
+                $this->storage->files($directory),
+                fn ($file) => ! SafeRelativePath::blocked($file)
+            ));
             Log::info("Files listed in directory {$directory} by User ID: {$request->user()->id}");
 
             return response()->json([
@@ -202,7 +212,10 @@ class ApiFileController extends Controller
         }
 
         $directory = $request->input('directory', '/');
-        $directory = ltrim($directory, '/'); // Prevent path traversal
+        $directory = ltrim($directory, '/');
+        if ($denied = $this->deniedPath($directory)) {
+            return $denied;
+        }
 
         try {
             if (!$this->storage->exists($directory)) {
@@ -212,7 +225,10 @@ class ApiFileController extends Controller
                 ], 404);
             }
 
-            $folders = $this->storage->directories($directory);
+            $folders = array_values(array_filter(
+                $this->storage->directories($directory),
+                fn ($folder) => ! SafeRelativePath::blocked($folder)
+            ));
             Log::info("Folders listed in directory {$directory} by User ID: {$request->user()->id}");
 
             return response()->json([
@@ -251,7 +267,10 @@ class ApiFileController extends Controller
         }
 
         $directory = $request->input('directory', '/');
-        $directory = ltrim($directory, '/'); // Prevent path traversal
+        $directory = ltrim($directory, '/');
+        if ($denied = $this->deniedPath($directory)) {
+            return $denied;
+        }
 
         try {
             if (!$this->storage->exists($directory)) {
@@ -732,6 +751,18 @@ class ApiFileController extends Controller
                 'error' => $e->getMessage()
             ], 500);
         }
+    }
+
+    private function deniedPath(?string $path): ?JsonResponse
+    {
+        if (! SafeRelativePath::blocked($path)) {
+            return null;
+        }
+
+        return response()->json([
+            'status' => 'error',
+            'message' => 'File not found',
+        ], 404);
     }
 
     // Backup a file before modification or deletion

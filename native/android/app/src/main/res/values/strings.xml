@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">RichBot</string>
+    <string name="title_activity_main">RichBot</string>
+    <string name="package_name">com.richbot9000.app</string>
+    <string name="custom_url_scheme">com.richbot9000.app</string>
+</resources>

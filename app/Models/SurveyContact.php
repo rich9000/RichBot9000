@@ -10,6 +10,7 @@ class SurveyContact extends Model
         'survey_campaign_id',
         'contact_group_id',
         'status',
+        'invite_channel',
         'sent_at',
         'completed_at'
     ];

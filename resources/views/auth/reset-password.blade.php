@@ -1,56 +1,37 @@
-@extends('layouts.app')
+@extends('layouts.richbot-auth')
 
 @section('content')
-    <div class="container">
-        <div class="row justify-content-center">
-            <div class="col-md-8">
-                <div class="card">
-                    <div class="card-header">{{ __('Reset Password') }}</div>
+    <div class="rb-card">
+        <h1>RichBot 9000</h1>
 
-                    <div class="card-body">
-                        <form method="POST" action="{{ route('password.store') }}">
-                            @csrf
+        @if (!empty($invalid))
+            <p class="rb-error">This reset link is invalid or has expired.</p>
+            <p class="rb-muted"><a href="{{ route('password.request') }}">Request a new link</a></p>
+            <p class="rb-muted"><a href="/app/login">Back to sign in</a></p>
+        @else
+            <p class="rb-muted">Choose a new password</p>
+            <form method="POST" action="{{ route('password.store') }}">
+                @csrf
+                <input type="hidden" name="token" value="{{ $request->route('token') }}">
 
-                            <!-- Password Reset Token -->
-                            <input type="hidden" name="token" value="{{ $request->route('token') }}">
+                <label for="email">Email</label>
+                <input id="email" type="email" name="email" value="{{ old('email', $request->email) }}" required autofocus>
+                @error('email')
+                    <p class="rb-error">{{ $message }}</p>
+                @enderror
 
-                            <!-- Email Address -->
-                            <div class="form-group">
-                                <label for="email">{{ __('Email') }}</label>
-                                <input id="email" type="email" class="form-control @error('email') is-invalid @enderror" name="email" value="{{ old('email', $request->email) }}" required autofocus>
-                                @error('email')
-                                <span class="invalid-feedback" role="alert">
-                                    <strong>{{ $message }}</strong>
-                                </span>
-                                @enderror
-                            </div>
+                <label for="password">Password</label>
+                <input id="password" type="password" name="password" required>
+                @error('password')
+                    <p class="rb-error">{{ $message }}</p>
+                @enderror
 
-                            <!-- Password -->
-                            <div class="form-group mt-4">
-                                <label for="password">{{ __('Password') }}</label>
-                                <input id="password" type="password" class="form-control @error('password') is-invalid @enderror" name="password" required>
-                                @error('password')
-                                <span class="invalid-feedback" role="alert">
-                                    <strong>{{ $message }}</strong>
-                                </span>
-                                @enderror
-                            </div>
+                <label for="password_confirmation">Confirm password</label>
+                <input id="password_confirmation" type="password" name="password_confirmation" required>
 
-                            <!-- Confirm Password -->
-                            <div class="form-group mt-4">
-                                <label for="password_confirmation">{{ __('Confirm Password') }}</label>
-                                <input id="password_confirmation" type="password" class="form-control" name="password_confirmation" required>
-                            </div>
-
-                            <div class="form-group mt-4 mb-0">
-                                <button type="submit" class="btn btn-primary">
-                                    {{ __('Reset Password') }}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            </div>
-        </div>
+                <button type="submit">Reset password</button>
+            </form>
+            <p class="rb-muted"><a href="/app/login">Back to sign in</a></p>
+        @endif
     </div>
 @endsection

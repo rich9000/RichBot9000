@@ -7,16 +7,18 @@ use App\Models\ContactGroup;
 use App\Models\User;
 use App\Models\Conversation;
 use App\Models\ConversationPath;
+use App\Services\ContactDirectory;
 use Illuminate\Http\Request;
 use Twilio\Rest\Client as TwilioClient;
 
 class ContactController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
         $user = auth()->user();
-        
-        if ($user->id === 1) {
+        $mine = $request->boolean('mine');
+
+        if ($user->id === 1 && !$mine) {
             // Admin sees all contacts with their groups
             $contacts = Contact::with(['contactGroups' => function($query) {
                 $query->where('groupable_type', User::class);
@@ -32,12 +34,14 @@ class ContactController extends Controller
                       ->where('groupable_id', $user->id);
             }])->get();
         }
-        
+
+        $payload = $contacts->map(fn (Contact $contact) => ContactDirectory::present($contact, $user))->values();
+
         return response()->json([
             'draw' => request()->get('draw'),
-            'recordsTotal' => $contacts->count(),
-            'recordsFiltered' => $contacts->count(),
-            'data' => $contacts
+            'recordsTotal' => $payload->count(),
+            'recordsFiltered' => $payload->count(),
+            'data' => $payload,
         ]);
     }
 
@@ -48,7 +52,10 @@ class ContactController extends Controller
             'email' => 'nullable|email|max:255',
             'phone' => 'nullable|string|max:20', 
             'type' => 'nullable|string|max:50',
-            'allowed_to_contact' => 'nullable|boolean'
+            'allowed_to_contact' => 'nullable|boolean',
+            'group_ids' => 'nullable|array',
+            'group_ids.*' => 'integer',
+            'group_name' => 'nullable|string|max:255',
         ], [
             'email.email' => 'The email must be a valid email address.',
             'phone.max' => 'The phone number cannot be longer than 20 characters.'
@@ -104,27 +111,39 @@ class ContactController extends Controller
                   ->where('groupable_id', auth()->id());
         }]);
 
-        return response()->json($contact, 201);
+        if (! empty($validated['group_name'])) {
+            ContactDirectory::attachNamed($contact, $request->user(), $validated['group_name']);
+        }
+        if (array_key_exists('group_ids', $validated)) {
+            ContactDirectory::syncGroups($contact, $request->user(), $validated['group_ids'] ?? []);
+        }
+
+        return response()->json(ContactDirectory::present($contact, $request->user()), 201);
     }
 
     public function show(Contact $contact)
     {
+        $this->authorize('view', $contact);
         $contact->load(['contactGroups' => function($query) {
             $query->where('groupable_type', User::class)
                   ->where('groupable_id', auth()->id());
         }]);
         
-        return response()->json($contact);
+        return response()->json(ContactDirectory::present($contact, auth()->user()));
     }
 
     public function update(Request $request, Contact $contact)
     {
+        $this->authorize('update', $contact);
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'email' => 'nullable|email|max:255',
             'phone' => 'nullable|string|max:20',
             'type' => 'nullable|string|max:50',
-            'allowed_to_contact' => 'nullable|boolean'
+            'allowed_to_contact' => 'nullable|boolean',
+            'group_ids' => 'nullable|array',
+            'group_ids.*' => 'integer',
+            'group_name' => 'nullable|string|max:255',
         ], [
             'email.email' => 'The email must be a valid email address.',
             'phone.max' => 'The phone number cannot be longer than 20 characters.'
@@ -168,11 +187,19 @@ class ContactController extends Controller
                   ->where('groupable_id', auth()->id());
         }]);
 
-        return response()->json($contact);
+        if (! empty($validated['group_name'])) {
+            ContactDirectory::attachNamed($contact, auth()->user(), $validated['group_name']);
+        }
+        if (array_key_exists('group_ids', $validated)) {
+            ContactDirectory::syncGroups($contact, auth()->user(), $validated['group_ids'] ?? []);
+        }
+
+        return response()->json(ContactDirectory::present($contact, auth()->user()));
     }
 
     public function destroy(Contact $contact)
     {
+        $this->authorize('delete', $contact);
         // Instead of deleting, update the contact group type
         $contactGroup = ContactGroup::where('contact_id', $contact->id)
             ->where('groupable_type', User::class)
@@ -191,6 +218,7 @@ class ContactController extends Controller
 
     public function startOptInProcess(Request $request, Contact $contact)
     {
+        $this->authorize('view', $contact);
         // Create a conversation for the opt-in process
         $conversation = Conversation::create([
             'title' => "Opt-in Process for {$contact->email}",
@@ -217,14 +245,14 @@ class ContactController extends Controller
             // Initialize Twilio client
             $sid = env('TWILIO_SID');
             $token = env('TWILIO_TOKEN');
-            $twilioNumber = env('TWILIO_FROM');
+            $twilioNumber = \App\Models\PhoneNumber::twilioCallerId();
             $client = new TwilioClient($sid, $token);
 
             // Make the call
             $call = $client->calls->create(
                 $targetNumber,
                 $twilioNumber,
-                ["url" => "'.config('app.url')."/api/conversation-path-call/continue/{$conversation->id}"]
+                ["url" => config('app.url')."/api/conversation-path-call/continue/{$conversation->id}"]
             );
 
             // Update conversation with Twilio call details
@@ -275,6 +303,7 @@ class ContactController extends Controller
 
     public function optOut(Contact $contact)
     {
+        $this->authorize('update', $contact);
         // Update the contact's opt-in status
         $contact->update([
             'opt_in_at' => null

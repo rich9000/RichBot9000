@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
@@ -19,7 +20,10 @@ class NewPasswordController extends Controller
      */
     public function create(Request $request): View
     {
-        return view('auth.reset-password', ['request' => $request]);
+        return view('auth.reset-password', [
+            'request' => $request,
+            'invalid' => $this->resetTokenIsUnusable((string) $request->route('token')),
+        ]);
     }
 
     /**
@@ -54,8 +58,29 @@ class NewPasswordController extends Controller
         // the application's home authenticated view. If there is an error we can
         // redirect them back to where they came from with their error message.
         return $status == Password::PASSWORD_RESET
-                    ? redirect()->route('login')->with('status', __($status))
+                    ? redirect('/app/login')->with('status', __($status))
                     : back()->withInput($request->only('email'))
                             ->withErrors(['email' => __($status)]);
+    }
+
+    private function resetTokenIsUnusable(string $plain): bool
+    {
+        if ($plain === '') {
+            return true;
+        }
+
+        $expire = (int) config('auth.passwords.users.expire');
+        foreach (DB::table('password_reset_tokens')->get() as $row) {
+            if (! Hash::check($plain, (string) $row->token)) {
+                continue;
+            }
+            if ($expire > 0 && $row->created_at && now()->parse($row->created_at)->addMinutes($expire)->isPast()) {
+                return true;
+            }
+
+            return false;
+        }
+
+        return true;
     }
 }

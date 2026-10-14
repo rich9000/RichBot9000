@@ -62,13 +62,20 @@ class RegisteredUserController extends Controller
 
 
         // Create the user
+        $base = Str::slug(Str::before($request->email, '@'), '_') ?: 'user';
+        $username = $base;
+        $n = 1;
+        while (User::where('username', $username)->exists()) {
+            $username = $base.'_'.$n;
+            $n++;
+        }
+
         $user = User::create([
             'name' => $request->name,
             'email' => $request->email,
+            'username' => $username,
             'phone_number' => $request->phone_number, // Store the phone number
             'password' => Hash::make($request->password),
-            'email_verification_token' => Str::random(6),
-            'phone_verification_token' => Str::random(6), // Generate and store phone verification token
         ]);
 
         // Fire the registered event
@@ -85,7 +92,6 @@ class RegisteredUserController extends Controller
         // Log the token creation event
         EventLogger::log($user, 'registration', 'User registered and API Auth Token Created.', [
             'ip' => $request->ip(),
-            'token' => $token,
         ]);
 
         // Check if the request expects a JSON response
@@ -115,10 +121,7 @@ class RegisteredUserController extends Controller
     private function sendVerificationTokens(User $user)
     {
         try {
-            // Send email verification token
-            $this->sendEmailVerificationToken($user);
-
-            // Send SMS verification token
+            // Email is sent by the Registered event. SMS uses the same stored code.
             $this->sendSmsVerificationToken($user);
 
             // Log the verification tokens sent
@@ -138,54 +141,15 @@ class RegisteredUserController extends Controller
     }
 
     /**
-     * Send email verification token
-     */
-    private function sendEmailVerificationToken(User $user)
-    {
-        // Generate a random verification token
-        $token = Str::random(6);
-
-        // Store the token in cache
-        Cache::put('email_verification_' . $user->id, $token, 60 * 60); // 1 hour
-        
-        // Also store a reverse lookup for efficient token-to-user mapping
-        Cache::put('email_verification_user_' . $token, $user->id, 60 * 60); // 1-hour expiration
-
-        Log::info('email_verification_'.$user->id, [$token]);
-
-        // Send email
-        try {
-            Mail::send('emails.verify', ['token' => $token], function ($message) use ($user) {
-                $message->to($user->email);
-                $message->subject('Email Verification');
-            });
-        } catch (\Exception $e) {
-            // Log email failure but don't break registration
-            EventLogger::log($user, 'email_verification_failed', 'Failed to send email verification.', [
-                'error' => $e->getMessage(),
-                'email' => $user->email,
-            ]);
-        }
-    }
-
-    /**
      * Send SMS verification token
      */
     private function sendSmsVerificationToken(User $user)
     {
-        // Generate a random verification token
-        //
-        $token = rand(100000, 999999);
+        $token = (string) random_int(100000, 999999);
+        $user->phone_verification_token = $token;
+        $user->save();
 
-
-
-
-        // Store the token in cache
-        
-        Cache::put('sms_verification_' . $user->id, $token, 10 * 60); // 10 minutes
-
-
-        Log::info('sms_verification_'.$user->id, [$token]);
+        Cache::put('sms_verification_' . $user->id, $token, 10 * 60);
 
         // Send SMS
         try {

@@ -24,6 +24,11 @@
     <div class="image-api-form active" id="image-api-generate-form">
         <label class="image-api-label">Prompt</label>
         <textarea class="image-api-textarea" id="generate-prompt" rows="2" placeholder="Describe your image..."></textarea>
+        <label class="image-api-label">Model</label>
+        <select class="image-api-select" id="generate-model">
+            <option value="gpt-image-1">gpt-image-1</option>
+            <option value="gpt-image-1.5">gpt-image-1.5</option>
+        </select>
         <label class="image-api-label">Number of Images</label>
         <input class="image-api-input" id="generate-n" type="number" min="1" max="10" value="1" />
         <label class="image-api-label">Size</label>
@@ -195,6 +200,7 @@ class OpenAIImageUI {
         this.clearOutput();
         this.setLoading(true);
         const prompt = document.getElementById('generate-prompt').value;
+        const model = document.getElementById('generate-model').value || 'gpt-image-1';
         const n = parseInt(document.getElementById('generate-n').value) || 1;
         const size = document.getElementById('generate-size').value;
         const quality = document.getElementById('generate-quality').value;
@@ -207,11 +213,12 @@ class OpenAIImageUI {
                     'Accept': 'application/json',
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ prompt, n, size, quality, style })
+                body: JSON.stringify({ prompt, model, n, size, quality, style })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Failed to generate image');
-            this.displayImages(data.images);
+            if (!res.ok) throw new Error(data.error || data.message || 'Failed to generate image');
+            const images = (data.data && data.data.data) || data.images || [];
+            this.displayImages(images.map(img => img.url || (img.b64_json ? 'data:image/png;base64,' + img.b64_json : '')));
         } catch (e) {
             this.error.textContent = e.message;
         } finally {

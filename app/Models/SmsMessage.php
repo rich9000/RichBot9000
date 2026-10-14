@@ -16,6 +16,7 @@ class SmsMessage extends Model
         'body',
         'direction',
         'status',
+        'twilio_sid',
     ];
 
     /**

@@ -30,6 +30,10 @@ class RichbotClient {
         this.audioQueue = [];
         this.isPlaying = false;
         this.lastPlayTime = 0;
+        this.lastPlayTimeBySource = { assistant: 0, phone: 0 };
+        this.scheduledSources = { assistant: [], phone: [] };
+        this.playingResponseId = null;
+        this.skipQueuedAudio = config.skipQueuedAudio !== false;
         this.audioGainNode = null;
         this.isMicMuted = true;  // Start with mic muted
         this.isSpeakerMuted = false;  // Start with speaker unmuted
@@ -620,42 +624,59 @@ class RichbotClient {
         }
 
         this.updateConnectionStatus('connecting');
-        const wsUrl = `${this.config.wsUrl}/${this.config.assistantId || ''}?token=${this.config.apiToken}`;
-        
-        try {
-            this.socket = new WebSocket(wsUrl);
-            
-            this.socket.onopen = () => {
-                console.log('WebSocket connection established');
-                this.updateConnectionStatus('connected');
-                this.emit('connected');
-                
-                if (this.config.autoStartRecording) {
-                    setTimeout(() => this.startRecording(), 500);
-                }
-            };
+        const params = new URLSearchParams();
+        if (this.config.ticket) {
+            params.set('ticket', this.config.ticket);
+        } else if (this.config.apiToken) {
+            params.set('token', this.config.apiToken);
+        }
+        const query = params.toString();
+        const wsUrl = `${this.config.wsUrl}/${this.config.assistantId || ''}${query ? `?${query}` : ''}`;
 
-            this.socket.onmessage = (event) => {
-                this.handleSocketMessage(event);
-            };
+        return new Promise((resolve, reject) => {
+            try {
+                this.socket = new WebSocket(wsUrl);
 
-            this.socket.onclose = () => {
-                this.isConnected = false;
-                this.updateConnectionStatus('disconnected');
-                this.stopRecording();
-                this.emit('disconnected');
-            };
+                this.socket.onopen = () => {
+                    console.log('WebSocket connection established');
+                    this.isConnected = true;
+                    this.updateConnectionStatus('connected');
+                    this.emit('connected');
+                    this.ensureAudioPlayback();
 
-            this.socket.onerror = (error) => {
-                console.error('WebSocket error:', error);
+                    if (this.config.autoStartRecording) {
+                        this.isMicMuted = false;
+                        setTimeout(() => this.startRecording(), 500);
+                    }
+                    resolve();
+                };
+
+                this.socket.onmessage = (event) => {
+                    this.handleSocketMessage(event);
+                };
+
+                this.socket.onclose = () => {
+                    this.isConnected = false;
+                    this.updateConnectionStatus('disconnected');
+                    this.stopRecording();
+                    this.emit('disconnected');
+                };
+
+                this.socket.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                    this.updateConnectionStatus('error');
+                    this.emit('error', error);
+                    if (!this.isConnected) {
+                        reject(error);
+                    }
+                };
+            } catch (error) {
+                console.error('Error connecting to WebSocket:', error);
                 this.updateConnectionStatus('error');
                 this.emit('error', error);
-            };
-        } catch (error) {
-            console.error('Error connecting to WebSocket:', error);
-            this.updateConnectionStatus('error');
-            this.emit('error', error);
-        }
+                reject(error);
+            }
+        });
     }
 
     disconnect() {
@@ -754,23 +775,28 @@ class RichbotClient {
 
     // Audio Methods
     async initializeAudioContext() {
-        if (this.audioContextInitialized) {
+        if (this.audioContextInitialized && this.audioContext) {
+            if (this.audioContext.state === 'suspended') {
+                await this.audioContext.resume();
+            }
             return;
         }
 
         try {
-            // Create AudioContext
-            this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-            
-            // Resume if suspended
+            this.audioContext = this.audioContext
+                || window.__rbAudioContext
+                || new (window.AudioContext || window.webkitAudioContext)();
+            window.__rbAudioContext = this.audioContext;
+
             if (this.audioContext.state === 'suspended') {
                 await this.audioContext.resume();
             }
 
-            // Create gain node for volume control
-            this.audioGainNode = this.audioContext.createGain();
-            this.audioGainNode.gain.value = this.config.initialVolume;
-            this.audioGainNode.connect(this.audioContext.destination);
+            if (!this.audioGainNode) {
+                this.audioGainNode = this.audioContext.createGain();
+                this.audioGainNode.gain.value = this.config.initialVolume;
+                this.audioGainNode.connect(this.audioContext.destination);
+            }
 
             this.audioContextInitialized = true;
             console.log('AudioContext initialized:', {
@@ -817,12 +843,15 @@ class RichbotClient {
 
             const resamplingLength = Math.round(2048 * targetSampleRate / this.audioContext.sampleRate);
             const processor = this.audioContext.createScriptProcessor(2048, 1, 1);
-            
-            // Connect nodes
+            const silent = this.audioContext.createGain();
+            silent.gain.value = 0;
+
             source.connect(processor);
-            processor.connect(this.audioContext.destination);
-            
+            processor.connect(silent);
+            silent.connect(this.audioContext.destination);
+
             processor.onaudioprocess = async (e) => {
+                e.outputBuffer.getChannelData(0).fill(0);
                 if (!this.isRecording || this.isMicMuted) {
                     return;
                 }
@@ -1023,7 +1052,14 @@ class RichbotClient {
         const roomBadge = document.getElementById(this.getId('room-badge'));
         const participantsSection = document.getElementById(this.getId('participants-section'));
         
-        if (!statusBadge || !connectBtn) return;
+        if (!statusBadge || !connectBtn) {
+            if (status === 'connected') {
+                this.isConnected = true;
+            } else if (status === 'disconnected') {
+                this.isConnected = false;
+            }
+            return;
+        }
 
         // Reset classes
         statusBadge.className = 'badge';
@@ -1143,10 +1179,13 @@ class RichbotClient {
             console.log('Received message:', data);
 
             switch(data.type) {
+                case 'session.created':
                 case 'session.updated':
-                    this.updateSessionInfo(data.session);
-                    if (data.session.tools) {
-                        this.updateToolsList(data.session.tools);
+                    if (data.session) {
+                        this.updateSessionInfo(data.session);
+                        if (data.session.tools) {
+                            this.updateToolsList(data.session.tools);
+                        }
                     }
                     break;
                     
@@ -1155,6 +1194,9 @@ class RichbotClient {
                     this.currentMessage = '';
                     this.currentResponseId = null;
                     this.responseBuffers.clear();
+                    break;
+
+                case 'join':
                     break;
 
                 case 'joined':
@@ -1173,82 +1215,47 @@ class RichbotClient {
                     });
                     break;
 
+                case 'input_audio_buffer.speech_started':
+                case 'speech_started':
+                    if (this.skipQueuedAudio) {
+                        this.flushPlayback('assistant');
+                    }
+                    break;
+
+                case 'response.cancelled':
+                    if (this.skipQueuedAudio) {
+                        this.flushPlayback('assistant');
+                    }
+                    break;
+
                 case 'response.created':
-                    this.currentResponseId = data.response_id;
+                    this.currentResponseId = data.response_id || data.response?.id || null;
+                    this.playingResponseId = this.currentResponseId;
                     this.isWaitingForResponse = true;
-                    this.transcriptBuffers.set(data.response_id, {
-                        text: '',
-                        transcript: '',
-                        complete: false
-                    });
+                    if (this.currentResponseId) {
+                        this.transcriptBuffers.set(this.currentResponseId, {
+                            text: '',
+                            transcript: '',
+                            complete: false
+                        });
+                    }
                     this.updateConnectionStatus('processing');
                     this.updateSendButtonState();
                     break;
 
                 case 'response.audio.delta':
-                    if (data.delta && data.response_id === this.currentResponseId && !this.isSpeakerMuted) {
-                        console.log('Processing audio delta:', {
-                            responseId: data.response_id,
-                            dataLength: data.delta.length,
-                            isMuted: this.isSpeakerMuted
-                        });
+                case 'response.output_audio.delta':
+                    this.playIncomingAudio(data, 'assistant');
+                    break;
 
-                        // Convert base64 to PCM16 audio data
-                        const binaryString = atob(data.delta);
-                        const bytes = new Uint8Array(binaryString.length);
-                        for (let i = 0; i < binaryString.length; i++) {
-                            bytes[i] = binaryString.charCodeAt(i);
-                        }
+                case 'monitor.audio':
+                    this.playIncomingAudio(data, data.source === 'phone' ? 'phone' : 'assistant');
+                    break;
 
-                        // Convert to Int16Array for PCM16 format
-                        const pcm16Data = new Int16Array(bytes.buffer);
-                        const float32Data = new Float32Array(pcm16Data.length);
-                        
-                        // Convert PCM16 to Float32 (-1 to 1 range)
-                        for (let i = 0; i < pcm16Data.length; i++) {
-                            float32Data[i] = pcm16Data[i] / 32768.0;
-                        }
-
-                        if (!this.audioContext) {
-                            this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-                            this.audioGainNode = this.audioContext.createGain();
-                            this.audioGainNode.gain.value = this.config.initialVolume;
-                            this.audioGainNode.connect(this.audioContext.destination);
-                            console.log('Created new AudioContext:', {
-                                sampleRate: this.audioContext.sampleRate,
-                                state: this.audioContext.state
-                            });
-                        }
-
-                        // Create audio buffer with correct sample rate (24000Hz for PCM16)
-                        const audioBuffer = this.audioContext.createBuffer(1, float32Data.length, 24000);
-                        audioBuffer.getChannelData(0).set(float32Data);
-
-                        // Create and configure source
-                        const source = this.audioContext.createBufferSource();
-                        source.buffer = audioBuffer;
-
-                        // Connect directly to gain node for minimal latency
-                        source.connect(this.audioGainNode);
-
-                        // Calculate start time to ensure sequential playback
-                        const startTime = Math.max(this.audioContext.currentTime, this.lastPlayTime);
-                        source.start(startTime);
-                        this.lastPlayTime = startTime + audioBuffer.duration;
-
-                        console.log('Playing audio chunk:', {
-                            duration: audioBuffer.duration,
-                            startTime: startTime,
-                            samplesCount: float32Data.length,
-                            volume: this.audioGainNode.gain.value
-                        });
-
-                        // Cleanup when done
-                        source.onended = () => {
-                            source.disconnect();
-                            console.log('Audio chunk playback completed');
-                        };
-                    }
+                case 'call_ended':
+                case 'end_call':
+                    this.emit('ended', data);
+                    this.disconnect();
                     break;
 
                 case 'response.text.delta':
@@ -1402,25 +1409,34 @@ class RichbotClient {
                     break;
 
                 case 'assistant_chat_started':
-                    // Assistant chat started
                     this.currentRoom = data.room;
-                    document.getElementById(this.getId('room-status')).style.display = 'block';
-                    document.getElementById(this.getId('chat-section')).style.display = 'block';
+                    const roomStatus = document.getElementById(this.getId('room-status'));
+                    if (roomStatus) {
+                        roomStatus.style.display = 'block';
+                    }
+                    const startedChat = document.getElementById(this.getId('chat-section'));
+                    if (startedChat) {
+                        startedChat.style.display = 'block';
+                    }
                     this.addMessage('Assistant chat started', 'system');
                     break;
 
-                case 'error':
-                    if (data.error && data.error.message === 'Cancellation failed: no active response found') {
+                case 'error': {
+                    const errMsg = typeof data.error === 'string'
+                        ? data.error
+                        : (data.error?.message || data.message || 'Unknown error');
+                    if (errMsg === 'Cancellation failed: no active response found') {
                         console.log('Response already completed or not found');
                         this.currentResponseId = null;
                         this.isWaitingForResponse = false;
                         this.updateConnectionStatus('ready');
                         this.updateSendButtonState();
                     } else {
-                        console.error('Server error:', data.error);
-                        this.addMessage(`Error: ${data.error.message}`, 'system');
+                        console.error('Server error:', data.error || data);
+                        this.addMessage(`Error: ${errMsg}`, 'system');
                     }
                     break;
+                }
 
                 case 'rate_limits.updated':
                     // Rate limits update
@@ -1494,21 +1510,24 @@ class RichbotClient {
                     this.addMessage('Left room', 'system');
                     break;
 
+                case 'conversation.item.input_audio_transcription.completed':
+                    if (data.transcript) {
+                        this.addMessage(data.transcript, 'user');
+                        this.emit('transcript', { role: 'user', content: data.transcript, source: 'voice' });
+                    }
+                    break;
+
                 case 'response.audio_transcript.done':
-                    if (data.response_id && data.transcript) {
-                        console.log('Audio transcript completed:', {
-                            responseId: data.response_id,
-                            transcript: data.transcript
-                        });
-                        
-                        // Add the transcript to the chat log
+                case 'response.output_audio_transcript.done':
+                    if (data.transcript) {
                         this.addMessage(data.transcript, 'assistant');
-                        
-                        // Update the buffer if it exists
-                        const buffer = this.transcriptBuffers.get(data.response_id);
-                        if (buffer) {
-                            buffer.transcript = data.transcript;
-                            buffer.complete = true;
+                        this.emit('transcript', { role: 'assistant', content: data.transcript, source: 'voice' });
+                        if (data.response_id) {
+                            const buffer = this.transcriptBuffers.get(data.response_id);
+                            if (buffer) {
+                                buffer.transcript = data.transcript;
+                                buffer.complete = true;
+                            }
                         }
                     }
                     break;
@@ -1526,8 +1545,138 @@ class RichbotClient {
             }
         } catch (error) {
             console.error('Error handling message:', error);
-            this.emit('error', error);
         }
+    }
+
+    ensureAudioPlayback() {
+        if (!this.audioContext) {
+            this.audioContext = window.__rbAudioContext
+                || new (window.AudioContext || window.webkitAudioContext)();
+            window.__rbAudioContext = this.audioContext;
+        }
+        if (!this.audioGainNode) {
+            this.audioGainNode = this.audioContext.createGain();
+            this.audioGainNode.gain.value = this.config.initialVolume;
+            this.audioGainNode.connect(this.audioContext.destination);
+        }
+        this.lastPlayTimeBySource = this.lastPlayTimeBySource || { assistant: 0, phone: 0 };
+        if (this.audioContext.state === 'suspended') {
+            this.audioContext.resume().catch(() => {});
+        }
+        return this.audioContext;
+    }
+
+    decodeMulawBytes(bytes) {
+        const samples = new Float32Array(bytes.length);
+        for (let i = 0; i < bytes.length; i++) {
+            let byte = ~bytes[i];
+            const sign = byte & 0x80;
+            const exponent = (byte >> 4) & 0x07;
+            const mantissa = byte & 0x0F;
+            let sample = ((mantissa << 3) + 0x84) << exponent;
+            sample -= 0x84;
+            samples[i] = (sign ? -sample : sample) / 32768;
+        }
+        return samples;
+    }
+
+    decodePcm16Bytes(bytes) {
+        const aligned = bytes.byteOffset % 2 === 0
+            ? bytes
+            : bytes.slice();
+        const pcm16Data = new Int16Array(aligned.buffer, aligned.byteOffset, Math.floor(aligned.byteLength / 2));
+        const float32Data = new Float32Array(pcm16Data.length);
+        for (let i = 0; i < pcm16Data.length; i++) {
+            float32Data[i] = pcm16Data[i] / 32768.0;
+        }
+        return float32Data;
+    }
+
+    setSkipQueuedAudio(enabled) {
+        this.skipQueuedAudio = Boolean(enabled);
+        if (this.skipQueuedAudio) {
+            this.flushPlayback('assistant');
+        }
+    }
+
+    flushPlayback(source = 'assistant') {
+        const clockKey = source === 'phone' ? 'phone' : 'assistant';
+        const nodes = this.scheduledSources[clockKey] || [];
+        this.scheduledSources[clockKey] = [];
+        for (const node of nodes) {
+            try {
+                node.stop();
+            } catch (e) {
+                /* already stopped */
+            }
+            try {
+                node.disconnect();
+            } catch (e) {
+                /* already disconnected */
+            }
+        }
+        this.lastPlayTimeBySource[clockKey] = 0;
+        if (clockKey === 'assistant') {
+            this.lastPlayTime = 0;
+            this.playingResponseId = null;
+        }
+    }
+
+    playIncomingAudio(data, source = 'assistant') {
+        if (!data?.delta || this.isSpeakerMuted) {
+            return;
+        }
+
+        const clockKey = source === 'phone' ? 'phone' : 'assistant';
+        const responseId = data.response_id || data.response?.id || null;
+        if (clockKey === 'assistant' && responseId) {
+            this.playingResponseId = responseId;
+        }
+
+        const binaryString = atob(data.delta);
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+        }
+
+        const format = data.format || (source === 'phone' ? 'g711_ulaw' : 'pcm16');
+        const sampleRate = Number(data.sample_rate) || (format === 'g711_ulaw' ? 8000 : 24000);
+        const float32Data = format === 'g711_ulaw'
+            ? this.decodeMulawBytes(bytes)
+            : this.decodePcm16Bytes(bytes);
+
+        if (!float32Data.length) {
+            return;
+        }
+
+        const audioContext = this.ensureAudioPlayback();
+        const audioBuffer = audioContext.createBuffer(1, float32Data.length, sampleRate);
+        audioBuffer.getChannelData(0).set(float32Data);
+
+        const sourceNode = audioContext.createBufferSource();
+        sourceNode.buffer = audioBuffer;
+        sourceNode.connect(this.audioGainNode);
+
+        this.scheduledSources[clockKey] = this.scheduledSources[clockKey] || [];
+        const last = this.lastPlayTimeBySource[clockKey] || 0;
+        const startTime = Math.max(audioContext.currentTime, last);
+        sourceNode.start(startTime);
+        this.lastPlayTimeBySource[clockKey] = startTime + audioBuffer.duration;
+        this.lastPlayTime = this.lastPlayTimeBySource.assistant;
+        this.scheduledSources[clockKey].push(sourceNode);
+
+        sourceNode.onended = () => {
+            try {
+                sourceNode.disconnect();
+            } catch (e) {
+                /* already disconnected */
+            }
+            const list = this.scheduledSources[clockKey] || [];
+            const index = list.indexOf(sourceNode);
+            if (index >= 0) {
+                list.splice(index, 1);
+            }
+        };
     }
 
     clearCurrentResponse() {
@@ -1540,8 +1689,11 @@ class RichbotClient {
             this.audioSourceNode = null;
         }
         this.isPlaying = false;
-        this.lastPlayTime = 0;
-        document.getElementById(this.getId('tool-status')).style.display = 'none';
+        this.flushPlayback('assistant');
+        const toolStatus = document.getElementById(this.getId('tool-status'));
+        if (toolStatus) {
+            toolStatus.style.display = 'none';
+        }
     }
 
     showToolStatus(toolName) {
@@ -1615,7 +1767,17 @@ class RichbotClient {
     }
 
     updateSessionInfo(session) {
-        // Get the info toggle button and add attention animation
+        if (!session) {
+            return;
+        }
+
+        const setText = (id, value) => {
+            const el = document.getElementById(this.getId(id));
+            if (el) {
+                el.textContent = value;
+            }
+        };
+
         const infoToggle = document.getElementById(this.getId('info-toggle'));
         if (infoToggle) {
             infoToggle.classList.remove('has-update');
@@ -1627,50 +1789,50 @@ class RichbotClient {
             }, 1000);
         }
 
-        // Update modalities badge
+        const modalities = Array.isArray(session.modalities) ? session.modalities : [];
         const modalitiesBadge = document.getElementById(this.getId('modalities-badge'));
         const modalitiesText = document.getElementById(this.getId('modalities-text'));
-        if (modalitiesBadge && modalitiesText && session.modalities) {
+        if (modalitiesBadge && modalitiesText && modalities.length) {
             modalitiesBadge.style.display = 'inline';
-            modalitiesText.textContent = session.modalities.join(', ');
+            modalitiesText.textContent = modalities.join(', ');
         }
 
-        // Show the session info section
-        const sessionInfo = document.getElementById(this.getId('session-info'));
-        
-        // Update basic info
-        document.getElementById(this.getId('model')).textContent = session.model || '-';
-        document.getElementById(this.getId('voice')).textContent = session.voice || '-';
-        document.getElementById(this.getId('modalities')).textContent = (session.modalities || []).join(', ');
-        document.getElementById(this.getId('temperature')).textContent = session.temperature || '-';
-        
-        // Update audio format info
-        document.getElementById(this.getId('input-format')).textContent = session.input_audio_format || '-';
-        document.getElementById(this.getId('output-format')).textContent = session.output_audio_format || '-';
-        
-        // Update turn detection info
+        setText('model', session.model || '-');
+        setText('voice', session.voice || '-');
+        setText('modalities', modalities.join(', ') || '-');
+        setText('temperature', session.temperature ?? '-');
+        setText('input-format', session.input_audio_format || '-');
+        setText('output-format', session.output_audio_format || '-');
+
         const turnDetectionEl = document.getElementById(this.getId('turn-detection'));
-        if (session.turn_detection) {
+        if (turnDetectionEl && session.turn_detection && typeof session.turn_detection === 'object') {
             turnDetectionEl.innerHTML = Object.entries(session.turn_detection)
-                .map(([key, value]) => `<li>${key}: ${value}</li>`)
+                .map(([key, value]) => `<li>${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}</li>`)
                 .join('');
         }
-        
-        // Update tools list
+
         const toolsList = document.getElementById(this.getId('tools-list'));
-        if (session.tools && session.tools.length > 0) {
-            toolsList.innerHTML = session.tools.map(tool => `
-                <div class="tool-item">
-                    <div class="tool-name">${tool.name}</div>
-                    <div class="tool-description">${tool.description}</div>
-                    <div class="tool-params">
-                        Required params: ${tool.parameters.required.join(', ')}
-                    </div>
-                </div>
-            `).join('');
-        } else {
-            toolsList.innerHTML = '<p class="text-muted">No tools available</p>';
+        if (!toolsList) {
+            return;
         }
+        const tools = Array.isArray(session.tools) ? session.tools : [];
+        if (!tools.length) {
+            toolsList.innerHTML = '<p class="text-muted">No tools available</p>';
+            return;
+        }
+        toolsList.innerHTML = tools.map((tool) => {
+            const name = tool?.name || tool?.function?.name || 'tool';
+            const description = tool?.description || tool?.function?.description || '';
+            const params = tool?.parameters || tool?.function?.parameters || {};
+            const required = Array.isArray(params.required) ? params.required.join(', ') : '';
+            return `
+                <div class="tool-item">
+                    <div class="tool-name">${name}</div>
+                    <div class="tool-description">${description}</div>
+                    <div class="tool-params">${required ? `Required params: ${required}` : ''}</div>
+                </div>
+            `;
+        }).join('');
     }
 
     updateSendButtonState() {
@@ -1698,7 +1860,6 @@ class RichbotClient {
         const debugMessagesDiv = document.getElementById('richbot-debug-messages');
         const debugMessageCount = document.getElementById('richbot-debug-message-count');
         if (!debugMessagesDiv || !debugMessageCount) {
-            console.warn('Debug elements not found:', { debugMessagesDiv, debugMessageCount });
             return;
         }
 
@@ -1739,27 +1900,32 @@ class RichbotClient {
     }
 
     updateToolsList(tools) {
-        this.availableTools = tools;
+        this.availableTools = Array.isArray(tools) ? tools : [];
         const toolsContainer = document.getElementById('richbot-available-tools');
         if (!toolsContainer) return;
 
-        toolsContainer.innerHTML = tools.map(tool => `
+        toolsContainer.innerHTML = this.availableTools.map((tool) => {
+            const name = tool?.name || tool?.function?.name || 'tool';
+            const description = tool?.description || tool?.function?.description || '';
+            const params = tool?.parameters || tool?.function?.parameters || null;
+            const properties = params?.properties && typeof params.properties === 'object' ? params.properties : {};
+            return `
             <div class="list-group-item">
                 <div class="d-flex justify-content-between align-items-start">
                     <div>
-                        <h6 class="mb-1">${tool.name}</h6>
-                        <p class="mb-1 small">${tool.description}</p>
+                        <h6 class="mb-1">${name}</h6>
+                        <p class="mb-1 small">${description}</p>
                     </div>
-                    <span class="badge bg-primary">${tool.type}</span>
+                    <span class="badge bg-primary">${tool?.type || 'function'}</span>
                 </div>
-                ${tool.parameters ? `
+                ${params ? `
                     <div class="mt-2">
                         <small class="text-muted">Parameters:</small>
                         <ul class="list-unstyled mb-0">
-                            ${Object.entries(tool.parameters.properties).map(([name, param]) => `
+                            ${Object.entries(properties).map(([paramName, param]) => `
                                 <li class="small">
-                                    <strong>${name}</strong>: ${param.description}
-                                    ${tool.parameters.required?.includes(name) ? 
+                                    <strong>${paramName}</strong>: ${param?.description || ''}
+                                    ${params.required?.includes(paramName) ? 
                                         '<span class="badge bg-danger ms-1">required</span>' : ''}
                                 </li>
                             `).join('')}
@@ -1767,7 +1933,8 @@ class RichbotClient {
                     </div>
                 ` : ''}
             </div>
-        `).join('');
+            `;
+        }).join('');
     }
 
     sendSystemUpdate(key, value) {

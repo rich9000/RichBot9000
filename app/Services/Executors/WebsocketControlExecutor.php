@@ -21,7 +21,44 @@ class WebsocketControlExecutor
     public function setRelayObject($relay_object)
     {
         $this->relay = $relay_object;
-    }       
+    }
+
+    public function setConversation($conversation)
+    {
+        $this->conversation = $conversation;
+    }
+
+    private function conversationId($arguments)
+    {
+        return $arguments['conversation_id']
+            ?? $this->conversation?->id
+            ?? null;
+    }
+
+    private function callId($arguments)
+    {
+        return $arguments['call_id']
+            ?? $this->conversation?->path_state['twilio_call']['CallSid']
+            ?? null;
+    }
+
+    public function end_call($arguments)
+    {
+        $arguments['call_id'] = $this->callId($arguments) ?: $this->conversationId($arguments);
+        return $this->websocket_control_end_call($arguments);
+    }
+
+    public function pause_conversation($arguments)
+    {
+        $arguments['conversation_id'] = $this->conversationId($arguments);
+        return $this->websocket_control_pause_conversation($arguments);
+    }
+
+    public function resume_conversation($arguments)
+    {
+        $arguments['conversation_id'] = $this->conversationId($arguments);
+        return $this->websocket_control_resume_conversation($arguments);
+    }
 
     public function setSessionData($session_data)
     {

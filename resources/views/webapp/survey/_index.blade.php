@@ -288,8 +288,11 @@
                             <option value="paragraph">Paragraph (Long Answer)</option>
                             <option value="single_choice">Single Choice (Radio Buttons)</option>
                             <option value="multiple_choice">Multiple Choice (Checkboxes)</option>
+                            <option value="boolean">Yes / No</option>
                             <option value="rating">Rating Scale</option>
                             <option value="date">Date</option>
+                            <option value="discussion">Discussion (keep talking until done)</option>
+                            <option value="repeatable">Repeatable (loop until no more)</option>
                         </select>
                     </div>
                     <div class="mb-3">
@@ -299,6 +302,18 @@
                                 Required
                             </label>
                         </div>
+                    </div>
+                    <div class="mb-3" id="show-if-container">
+                        <label for="question-show-if" class="form-label">Ask only if</label>
+                        <select class="form-select" id="question-show-if">
+                            <option value="">Always ask this question</option>
+                        </select>
+                        <div class="mt-2 d-none" id="show-if-answer-container">
+                            <label for="question-show-if-answer" class="form-label">Answer is</label>
+                            <select class="form-select d-none" id="question-show-if-answer-select"></select>
+                            <input type="text" class="form-control" id="question-show-if-answer" placeholder="Yes">
+                        </div>
+                        <div class="form-text">Follow-ups stay hidden until that earlier answer matches.</div>
                     </div>
                     <div class="mb-3 d-none" id="options-container">
                         <label class="form-label">Options</label>

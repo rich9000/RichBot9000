@@ -20,37 +20,58 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\AudioManagerController;
 use App\Http\Controllers\MerchandiseController;
 use App\Http\Controllers\ScreenOutputController;
+use App\Http\Controllers\McpOAuthController;
+use App\Http\Controllers\LegalController;
+use App\Http\Controllers\AppDownloadController;
+use App\Http\Controllers\LandingContactController;
 
 
 Route::get('/', function () {
     return view('welcome');
 });
 
+Route::post('/contact', [LandingContactController::class, 'store'])
+    ->middleware('throttle:6,1')
+    ->name('landing.contact');
+
+Route::get('/how-it-works', function () {
+    return redirect('/app/how-it-works');
+})->name('how-it-works');
+
+Route::get('/privacy', [LegalController::class, 'privacy'])->name('legal.privacy');
+Route::get('/privacy-policy', [LegalController::class, 'privacy']);
+Route::get('/terms', [LegalController::class, 'terms'])->name('legal.terms');
+Route::get('/terms-of-service', [LegalController::class, 'terms']);
+
+Route::get('/download', [AppDownloadController::class, 'page'])->name('download');
+Route::get('/download/android.apk', [AppDownloadController::class, 'android'])->name('download.android');
+
 
 
 
 Route::post('/sms/reply', [SmsController::class, 'handleReply']);
+Route::post('/sms/status-callback', [SmsController::class, 'statusCallback']);
 
 Route::get('/richbot9000', [RichbotController::class, 'show']);
 
 Route::post('/richbot9000', [RichbotController::class, 'post']);
 
-Route::get('/display/{id}', [DisplayController::class, 'show']);
+Route::get('/d/{display}/{sig}', [DisplayController::class, 'kiosk'])->name('display.kiosk');
+Route::get('/display/{id}', [DisplayController::class, 'legacy']);
 
 Route::get('/notifications', function () {
     return view('notifications');
 });
 
-Route::get('/pwa', function () {
-    return view('pwa');
-});
+Route::redirect('/pwa', '/app/mobile', 302);
 //2bf9c3a721af4e37af476da8e1a866ffd076bf87 richbot9000 api bamboohr
 Route::get('/webapp', function () {
     return view('webapp.webapp');
 });
-Route::get('/webappv2', function () {
-    return view('webapp.webappv2');
-});
+Route::get('/app/{any?}', function () {
+    return view('spa');
+})->where('any', '.*');
+Route::redirect('/webappv2', '/app', 302);
 Route::get('/dashboard', function () {
 
     return view('dashboard');
@@ -157,7 +178,7 @@ Route::middleware('auth')->group(function () {
 Route::post('/voice/incoming', [TwilioVoiceController::class, 'handleCall'])
     ->middleware('twilio.verify');
 
-Route::get('/twilio/token', [TwilioVoiceController::class, 'generateToken']);
+Route::get('/twilio/token', [TwilioVoiceController::class, 'generateToken'])->middleware('auth');
 
 // WebRTC Routes
 Route::prefix('webrtc')->group(function () {
@@ -196,7 +217,24 @@ Route::prefix('merchandise')->group(function () {
 Route::get('/bare/call', [App\Http\Controllers\BareCallController::class, 'showForm'])->name('bare.call.form');
 Route::post('/bare/call/start', [App\Http\Controllers\BareCallController::class, 'startCall'])->name('bare.call.start');
 
-Route::get('/screen', [ScreenOutputController::class, 'index'])->name('screen.output');
-Route::get('/screen/stream', [ScreenOutputController::class, 'stream'])->name('screen.stream');
+Route::middleware('auth')->group(function () {
+    Route::get('/screen', [ScreenOutputController::class, 'index'])->name('screen.output');
+    Route::get('/screen/stream', [ScreenOutputController::class, 'stream'])->name('screen.stream');
+});
 
 require __DIR__.'/auth.php';
+
+Route::get('/.well-known/oauth-protected-resource', [McpOAuthController::class, 'protectedResource']);
+Route::get('/.well-known/oauth-protected-resource/mcp', [McpOAuthController::class, 'protectedResource']);
+Route::get('/.well-known/oauth-authorization-server', [McpOAuthController::class, 'authorizationServer']);
+Route::get('/.well-known/oauth-authorization-server/mcp', [McpOAuthController::class, 'authorizationServer']);
+Route::options('/mcp', [McpOAuthController::class, 'preflight']);
+Route::options('/mcp/{any}', [McpOAuthController::class, 'preflight'])->where('any', '.*');
+Route::get('/mcp/oauth/authorize', function (\Illuminate\Http\Request $request) {
+    return redirect('/app/mcp-oauth?'.http_build_query($request->query()));
+});
+Route::post('/mcp/oauth/register', [McpOAuthController::class, 'register']);
+Route::post('/mcp/oauth/login', [McpOAuthController::class, 'login'])->middleware('throttle:10,1');
+Route::post('/mcp/oauth/token', [McpOAuthController::class, 'token']);
+Route::match(['GET', 'POST'], '/mcp', [App\Http\Controllers\McpInboundController::class, 'handle']);
+Route::match(['GET', 'POST'], '/mcp/{slug}', [App\Http\Controllers\McpInboundController::class, 'handle']);

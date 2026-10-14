@@ -27,25 +27,30 @@ class PhoneTreeOptionController extends Controller
         ]);
     }
 
-    public function store(Request $request)
+    public function store(Request $request, PhoneTree $phoneTree, PhoneTreeMenu $menu)
     {
-        $validated = $request->validate([
+        $payload = $request->all();
+        $payload['phone_tree_menu_id'] = $menu->id;
+        if (($payload['action_type'] ?? '') === 'assistant' && empty($payload['target_id']) && !empty($payload['assistant_id'])) {
+            $payload['target_id'] = $payload['assistant_id'];
+        }
+        $payload['order'] = $payload['order'] ?? $menu->options()->count();
+        $payload['description'] = $payload['description'] ?? '';
+
+        $validated = validator($payload, [
             'phone_tree_menu_id' => 'required|exists:phone_tree_menus,id',
             'digit' => 'required|string|max:1',
             'action_type' => 'required|in:menu,audio_file,script,websocket,number,assistant',
             'target_id' => 'required|integer',
             'description' => 'nullable|string',
-            'order' => 'required|integer',
+            'order' => 'nullable|integer',
             'is_active' => 'boolean',
             'welcome_message' => 'nullable|string',
             'welcome_audio_id' => 'nullable|exists:audio_files,id',
             'finish_menu_id' => 'nullable|exists:phone_tree_menus,id',
             'assistant_id' => 'nullable|exists:assistants,id',
             'pipeline_id' => 'nullable|string'
-        ]);
-
-        $validated['created_by'] = auth()->id();
-        $validated['updated_by'] = auth()->id();
+        ])->validate();
 
         $option = PhoneTreeOption::create($validated);
 
@@ -69,23 +74,28 @@ class PhoneTreeOptionController extends Controller
             'option' => $option
         ]);
         
-        $validated = $request->validate([
+        $payload = $request->all();
+        if (($payload['action_type'] ?? '') === 'assistant' && empty($payload['target_id']) && !empty($payload['assistant_id'])) {
+            $payload['target_id'] = $payload['assistant_id'];
+        }
+        if (!isset($payload['description'])) {
+            $payload['description'] = $option->description;
+        }
+        $validated = validator($payload, [
             'digit' => 'required|string|max:1',
-            'description' => 'required|string|max:255',
+            'description' => 'nullable|string|max:255',
             'action_type' => 'required|in:menu,audio_file,script,websocket,number,assistant',
             'target_id' => 'required|integer',
-            'order' => 'required|integer',
-            'is_active' => 'required|boolean',
+            'order' => 'nullable|integer',
+            'is_active' => 'boolean',
             'welcome_message' => 'nullable|string',
             'welcome_audio_id' => 'nullable|exists:audio_files,id',
             'finish_menu_id' => 'nullable|exists:phone_tree_menus,id',
             'assistant_id' => 'nullable|exists:assistants,id',
             'pipeline_id' => 'nullable|string'
-        ]);
+        ])->validate();
 
-        $option->update($validated + [
-            'updated_by' => $request->user()->id
-        ]);
+        $option->update($validated);
 
         Log::info("PhoneTreeOptionController: update: option", [
             'option' => $option

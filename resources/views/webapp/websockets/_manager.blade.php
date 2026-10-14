@@ -2,7 +2,7 @@
     <div class="alert alert-info">
         <strong>Current stack:</strong> <code>bare:server</code> + relay <code>bare:assistant-v2</code>.
         The live manager is <strong>Bare Websocket Dashboard</strong>.
-        Start/stop here controls the regular <code>bare:server</code> process.
+        Start/stop here controls the systemd unit <code>richbot-bare-server</code> (<code>php artisan bare:server</code>). If the process dies, systemd starts it again.
     </div>
 
     <div id="manager-info">
@@ -30,6 +30,7 @@
             <div>Uptime: <span id="bare-server-uptime">-</span></div>
             <div>Relays: <span id="bare-server-relays">-</span></div>
             <div>Command: <span id="bare-server-cmd">bare:server</span></div>
+            <div>Keep-alive: <span id="bare-server-keepalive">-</span></div>
         </div>
     </div>
 
@@ -371,6 +372,10 @@ function renderBareServerStatus(data) {
     document.getElementById('bare-server-uptime').textContent = (data.server && data.server.uptime) || '-';
     document.getElementById('bare-server-relays').textContent = (data.relays || []).length;
     document.getElementById('bare-server-cmd').textContent = (data.server && data.server.cmdline) || 'bare:server';
+    const keep = data.supervisor || {};
+    document.getElementById('bare-server-keepalive').textContent = keep.keep_alive
+        ? 'systemd Restart=always'
+        : (keep.managed ? 'systemd (not enabled on boot)' : 'none');
     if (data.config && data.config.url) {
         document.getElementById('bare-server-listen').textContent = data.config.url + '/dashboard/{room}?token={api_token}';
     }

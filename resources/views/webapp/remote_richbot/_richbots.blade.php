@@ -432,7 +432,7 @@
         dashboardDeviceId = 'dashboard-' + Math.random().toString(36).substr(2, 9);
         console.log('Connecting with device ID:', dashboardDeviceId);
         
-        ws = new WebSocket(`${window.appConfig.wsUrlAlt}/remote-richbot-manager/${dashboardDeviceId}`);
+        ws = new WebSocket(`${window.appConfig.wsUrlAlt}/remote-richbot-manager/${dashboardDeviceId}?token=${encodeURIComponent(appState.apiToken || '')}`);
         
         ws.onopen = () => {
             updateConnectionStatus(true, `Connected as ${dashboardDeviceId}`);

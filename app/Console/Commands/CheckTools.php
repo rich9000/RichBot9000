@@ -4,15 +4,7 @@ namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
 use App\Models\Tool;
-use App\Services\ToolExecutor;
-use App\Services\CodingExecutor;
-use App\Services\Executors\RainbowDashboardTicketExecutor;
-use App\Services\Executors\RainbowExecutor;
-use App\Services\Executors\OpenAIImageExecutor;
-use App\Services\Executors\WebsocketControlExecutor;
-use App\Services\Executors\RichBotExecutor;
-use App\Services\Executors\RainbowKnowledgeBaseExecutor;
-use App\Services\Executors\SurveyExecutor;
+use App\Services\Tools\ToolDispatcher;
 use ReflectionClass;
 use ReflectionMethod;
 
@@ -25,79 +17,49 @@ class CheckTools extends Command
     {
         $this->info('Starting tool implementation check...');
 
-        // Initialize executors
-        $executors = [
-            new ToolExecutor(null),
-            new CodingExecutor(null),
-            new SurveyExecutor(null),
-            new RainbowDashboardTicketExecutor(null),
-            new RainbowExecutor(null),
-            new OpenAIImageExecutor(null),
-            new WebsocketControlExecutor(null),
-            new RichBotExecutor(null),
-            new RainbowKnowledgeBaseExecutor(),
-        ];
-
-        $missingImplementations = [];
         $implementedTools = [];
+        $missingImplementations = [];
         $parameterMismatches = [];
         $missingDatabaseEntries = [];
 
-        // First, get all tools from database
-        $dbTools = Tool::all()->keyBy('name');
+        $dbTools = Tool::with('parameters')->get()->keyBy('name');
         $this->info("Found {$dbTools->count()} tools in database");
 
-        // Check each executor
-        foreach ($executors as $executor) {
-            $executorClass = get_class($executor);
+        foreach (ToolDispatcher::executorClassNames() as $executorClass) {
             $this->info("\nChecking {$executorClass}...");
-
             $reflection = new ReflectionClass($executorClass);
             $methods = $reflection->getMethods(ReflectionMethod::IS_PUBLIC);
 
             foreach ($methods as $method) {
-                if ($method->class === $executorClass) {
-                    $methodName = $method->getName();
-                    $implementedTools[] = $methodName;
+                if (strcasecmp($method->class, $executorClass) !== 0) {
+                    continue;
+                }
+                $methodName = $method->getName();
+                if (in_array($methodName, ToolDispatcher::skippedMethodNames(), true) || str_starts_with($methodName, '__')) {
+                    continue;
+                }
+                $implementedTools[] = $methodName;
 
-                    // Check if tool exists in database
-                    if (!$dbTools->has($methodName)) {
-                        $missingDatabaseEntries[] = $methodName;
+                if (!$dbTools->has($methodName)) {
+                    $missingDatabaseEntries[] = $methodName;
+                    continue;
+                }
+
+                $dbTool = $dbTools->get($methodName);
+                $dbParams = $dbTool->parameters()->get()->keyBy('name');
+                $methodParams = $method->getParameters();
+
+                foreach ($methodParams as $param) {
+                    $paramName = $param->getName();
+                    if ($paramName === 'arguments' || $paramName === 'args') {
                         continue;
                     }
-
-                    // Check parameters
-                    $dbTool = $dbTools->get($methodName);
-                    $dbParams = $dbTool->parameters->keyBy('name');
-                    $methodParams = $method->getParameters();
-
-                    foreach ($methodParams as $param) {
-                        $paramName = $param->getName();
-                        if (!$dbParams->has($paramName)) {
-                            $parameterMismatches[] = [
-                                'tool' => $methodName,
-                                'parameter' => $paramName,
-                                'issue' => 'Parameter exists in implementation but not in database'
-                            ];
-                        }
-                    }
-
-                    foreach ($dbParams as $param) {
-                        if (!$param->required) continue;
-                        $found = false;
-                        foreach ($methodParams as $methodParam) {
-                            if ($methodParam->getName() === $param->name) {
-                                $found = true;
-                                break;
-                            }
-                        }
-                        if (!$found) {
-                            $parameterMismatches[] = [
-                                'tool' => $methodName,
-                                'parameter' => $param->name,
-                                'issue' => 'Required parameter in database but not in implementation'
-                            ];
-                        }
+                    if (!$dbParams->has($paramName)) {
+                        $parameterMismatches[] = [
+                            'tool' => $methodName,
+                            'parameter' => $paramName,
+                            'issue' => 'Parameter exists in implementation but not in database'
+                        ];
                     }
                 }
             }
@@ -105,6 +67,9 @@ class CheckTools extends Command
 
         // Check for missing implementations
         foreach ($dbTools as $tool) {
+            if (($tool->source ?? 'native') === 'mcp') {
+                continue;
+            }
             if (!in_array($tool->name, $implementedTools)) {
                 $missingImplementations[] = $tool->name;
             }
@@ -134,6 +99,52 @@ class CheckTools extends Command
 
         if (empty($missingImplementations) && empty($parameterMismatches) && empty($missingDatabaseEntries)) {
             $this->info("\nAll tools are properly implemented and registered!");
+        }
+
+        $this->bindNativeHandlers();
+    }
+
+    private function bindNativeHandlers(): void
+    {
+        $this->info("\nBinding native executor handlers...");
+        $bound = [];
+        $collisions = [];
+        $skipped = ToolDispatcher::skippedMethodNames();
+
+        foreach (ToolDispatcher::executorClassNames() as $class) {
+            $reflection = new ReflectionClass($class);
+            foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
+                if (strcasecmp($method->class, $class) !== 0) {
+                    continue;
+                }
+                $name = $method->getName();
+                if (in_array($name, $skipped, true) || str_starts_with($name, '__')) {
+                    continue;
+                }
+                if (isset($bound[$name])) {
+                    $collisions[] = "{$name} ({$bound[$name]} vs {$class})";
+                    continue;
+                }
+                $bound[$name] = $class;
+                Tool::query()
+                    ->where('name', $name)
+                    ->where(function ($q) {
+                        $q->whereNull('source')->orWhere('source', 'native');
+                    })
+                    ->update([
+                        'source' => 'native',
+                        'executor_class' => $class,
+                        'executor_method' => $name,
+                    ]);
+            }
+        }
+
+        $this->info('Bound '.count($bound).' native method names to executor classes.');
+        if (! empty($collisions)) {
+            $this->error('Duplicate method names (first executor in the chain wins):');
+            foreach ($collisions as $collision) {
+                $this->line('- '.$collision);
+            }
         }
     }
 
@@ -232,7 +243,7 @@ class CheckTools extends Command
             ],
             [
                 'name' => 'survey_question_create',
-                'description' => 'Add a question to a survey',
+                'description' => 'Add a question to a survey. '. \App\Support\SurveyQuestionTypes::authoringAdvice(),
                 'strict' => true,
                 'parameters' => [
                     [
@@ -250,13 +261,13 @@ class CheckTools extends Command
                     [
                         'name' => 'question_type',
                         'type' => 'string',
-                        'description' => 'Type of question (text, paragraph, single_choice, multiple_choice, rating, date)',
+                        'description' => \App\Support\SurveyQuestionTypes::toolTypeDescription(),
                         'required' => true,
                     ],
                     [
                         'name' => 'options',
                         'type' => 'string',
-                        'description' => 'Options for choice questions (JSON or CSV string)',
+                        'description' => 'Choice options, or follow-up prompts for discussion/repeatable (JSON array or CSV / one per line)',
                         'required' => false,
                     ],
                     [
@@ -269,6 +280,18 @@ class CheckTools extends Command
                         'name' => 'order',
                         'type' => 'integer',
                         'description' => 'Order of the question in the survey',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_question_id',
+                        'type' => 'integer',
+                        'description' => \App\Support\SurveySkipLogic::questionIdToolHelp(),
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_answer',
+                        'type' => 'string',
+                        'description' => \App\Support\SurveySkipLogic::answerToolHelp(),
                         'required' => false,
                     ],
                 ],
@@ -293,13 +316,13 @@ class CheckTools extends Command
                     [
                         'name' => 'question_type',
                         'type' => 'string',
-                        'description' => 'Type of question (text, paragraph, single_choice, multiple_choice, rating, date)',
+                        'description' => \App\Support\SurveyQuestionTypes::toolTypeDescription(),
                         'required' => true,
                     ],
                     [
                         'name' => 'options',
                         'type' => 'string',
-                        'description' => 'Options for choice questions (JSON or CSV string)',
+                        'description' => 'Choice options, or follow-up prompts for discussion/repeatable (JSON array or CSV / one per line)',
                         'required' => false,
                     ],
                     [
@@ -312,6 +335,18 @@ class CheckTools extends Command
                         'name' => 'order',
                         'type' => 'integer',
                         'description' => 'Order of the question in the survey',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_question_id',
+                        'type' => 'integer',
+                        'description' => \App\Support\SurveySkipLogic::questionIdToolHelp(),
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_answer',
+                        'type' => 'string',
+                        'description' => \App\Support\SurveySkipLogic::answerToolHelp(),
                         'required' => false,
                     ],
                 ],
@@ -386,14 +421,14 @@ class CheckTools extends Command
                     ],
                     [
                         'name' => 'start_date',
-                        'type' => 'date',
-                        'description' => 'Start date of the campaign',
+                        'type' => 'string',
+                        'description' => 'Start date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
                         'name' => 'end_date',
-                        'type' => 'date',
-                        'description' => 'End date of the campaign',
+                        'type' => 'string',
+                        'description' => 'End date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
@@ -442,14 +477,14 @@ class CheckTools extends Command
                     ],
                     [
                         'name' => 'start_date',
-                        'type' => 'date',
-                        'description' => 'Start date of the campaign',
+                        'type' => 'string',
+                        'description' => 'Start date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
                         'name' => 'end_date',
-                        'type' => 'date',
-                        'description' => 'End date of the campaign',
+                        'type' => 'string',
+                        'description' => 'End date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
@@ -488,7 +523,7 @@ class CheckTools extends Command
             ],
             [
                 'name' => 'survey_campaign_contacts_add',
-                'description' => 'Add contacts to a campaign',
+                'description' => 'Add contacts to a campaign. This write queues for approval before contacts are attached.',
                 'strict' => true,
                 'parameters' => [
                     [
@@ -513,6 +548,37 @@ class CheckTools extends Command
                         'name' => 'phone',
                         'type' => 'string',
                         'description' => 'Phone number of contact to add',
+                        'required' => false,
+                    ],
+                ],
+            ],
+            [
+                'name' => 'survey_campaign_start',
+                'description' => 'Start a campaign: publish the survey if it is still a draft, then email take links and/or place outbound survey calls to pending contacts. This write queues for approval.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'campaign_id',
+                        'type' => 'integer',
+                        'description' => 'ID of the campaign to start',
+                        'required' => true,
+                    ],
+                    [
+                        'name' => 'send_email',
+                        'type' => 'boolean',
+                        'description' => 'If true (default), email a unique take link to each pending contact who has an email address',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'send_phone',
+                        'type' => 'boolean',
+                        'description' => 'If true, place an outbound survey call to each pending contact who has a phone number',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'style',
+                        'type' => 'string',
+                        'description' => 'Call style: casual (default) or formal',
                         'required' => false,
                     ],
                 ],

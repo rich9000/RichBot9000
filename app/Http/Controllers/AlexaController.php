@@ -11,9 +11,8 @@ class AlexaController extends Controller
     {
         // Log the incoming request
         Log::info('Alexa Request Received', [
-            'headers' => $request->headers->all(),
-            'body' => $request->all(),
-            'ip' => $request->ip()
+            'type' => $request->input('request.type'),
+            'ip' => $request->ip(),
         ]);
 
         // Basic validation for Alexa requests
@@ -44,9 +43,7 @@ class AlexaController extends Controller
 
     protected function handleLaunchRequest(Request $request)
     {
-        Log::info('Alexa Launch Request', [
-            'request' => $request->all()
-        ]);
+        Log::info('Alexa Launch Request');
 
         return response()->json([
             'version' => '1.0',
@@ -63,7 +60,7 @@ class AlexaController extends Controller
     protected function handleIntentRequest(Request $request)
     {
         Log::info('Alexa Intent Request', [
-            'request' => $request->all()
+            'intent' => $request->input('request.intent.name'),
         ]);
 
         $intent = $request->input('request.intent.name');
@@ -88,9 +85,7 @@ class AlexaController extends Controller
 
     protected function handleSessionEndedRequest(Request $request)
     {
-        Log::info('Alexa Session Ended', [
-            'request' => $request->all()
-        ]);
+        Log::info('Alexa Session Ended');
 
         return response()->json([
             'version' => '1.0',

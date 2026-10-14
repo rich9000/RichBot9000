@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 
 use App\Models\FileChangeRequest;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 
 class FileChangeRequestController extends Controller
 {
@@ -22,7 +23,7 @@ class FileChangeRequestController extends Controller
 
         try {
             // Save new content to the disk
-            $this->disk->put($request->file_path, base64_decode($request->new_content));
+            Storage::put($request->file_path, base64_decode($request->new_content));
 
             // Update request status to 'approved'
             $request->update(['status' => 'approved']);

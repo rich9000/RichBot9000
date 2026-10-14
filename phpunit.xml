@@ -29,5 +29,7 @@
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
+        <env name="TOKEN_BUDGET_ENABLED" value="true"/>
+        <env name="TOKEN_BUDGET_MONTHLY" value="100000"/>
     </php>
 </phpunit>

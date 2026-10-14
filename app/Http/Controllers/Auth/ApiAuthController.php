@@ -26,7 +26,6 @@ class ApiAuthController extends Controller
                 'last_used_at' => $token->last_used_at,
                 'created_at' => $token->created_at,
                 'abilities' => $token->abilities,
-                'plain_text_token' => $token->token, // Ensure this is available for demonstration, though not typically stored.
             ];
         });
 
@@ -79,7 +78,7 @@ class ApiAuthController extends Controller
 
             $token = $user->createToken('API Token')->plainTextToken;
 
-            EventLogger::log($user, 'login', 'API Auth Token Created.', ['ip' => $request->ip(), 'token' => $token]);
+            EventLogger::log($user, 'login', 'API Auth Token Created.', ['ip' => $request->ip()]);
 
             return response()->json([
                 'message' => 'Login successful',

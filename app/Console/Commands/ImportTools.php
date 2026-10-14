@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Tool;
+use App\Models\ToolGroup;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use App\Services\Executors\RainbowOutageExecutor;
@@ -44,8 +45,8 @@ class ImportTools extends Command
 
                     $groupData = array();
                     $className = (new \ReflectionClass($executor))->getShortName();
-                    $groupData['name'] = $className;
-                    $groupData['description'] = 'Methods from ' . $className;
+                    $groupData['name'] = ToolGroup::humanLabel($className);
+                    $groupData['description'] = 'Methods from ' . $groupData['name'];
                     $groupData['tools'] = $createdTools;
 
                     $this->importToolGroup($groupData, $createdTools, $force);
@@ -345,7 +346,7 @@ class ImportTools extends Command
             ],
             [
                 'name' => 'send_sms',
-                'description' => 'Send an SMS message',
+                'description' => 'Send an outgoing SMS to any phone number. Requires a destination number. Use sms_self instead when texting only the signed-in owner.',
                 'strict' => true,
                 'parameters' => [
                     [
@@ -688,7 +689,7 @@ class ImportTools extends Command
             ],
             [
                 'name' => 'survey_question_create',
-                'description' => 'Add a question to a survey',
+                'description' => 'Add a question to a survey. '. \App\Support\SurveyQuestionTypes::authoringAdvice(),
                 'strict' => true,
                 'parameters' => [
                     [
@@ -706,13 +707,13 @@ class ImportTools extends Command
                     [
                         'name' => 'question_type',
                         'type' => 'string',
-                        'description' => 'Type of question (text, paragraph, single_choice, multiple_choice, rating, date)',
+                        'description' => \App\Support\SurveyQuestionTypes::toolTypeDescription(),
                         'required' => true,
                     ],
                     [
                         'name' => 'options',
                         'type' => 'string',
-                        'description' => 'Options for choice questions (JSON or CSV string)',
+                        'description' => 'Choice options, or follow-up prompts for discussion/repeatable (JSON array or CSV / one per line)',
                         'required' => false,
                     ],
                     [
@@ -725,6 +726,18 @@ class ImportTools extends Command
                         'name' => 'order',
                         'type' => 'integer',
                         'description' => 'Order of the question in the survey',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_question_id',
+                        'type' => 'integer',
+                        'description' => \App\Support\SurveySkipLogic::questionIdToolHelp(),
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_answer',
+                        'type' => 'string',
+                        'description' => \App\Support\SurveySkipLogic::answerToolHelp(),
                         'required' => false,
                     ],
                 ],
@@ -749,13 +762,13 @@ class ImportTools extends Command
                     [
                         'name' => 'question_type',
                         'type' => 'string',
-                        'description' => 'Type of question (text, paragraph, single_choice, multiple_choice, rating, date)',
+                        'description' => \App\Support\SurveyQuestionTypes::toolTypeDescription(),
                         'required' => true,
                     ],
                     [
                         'name' => 'options',
                         'type' => 'string',
-                        'description' => 'Options for choice questions (JSON or CSV string)',
+                        'description' => 'Choice options, or follow-up prompts for discussion/repeatable (JSON array or CSV / one per line)',
                         'required' => false,
                     ],
                     [
@@ -768,6 +781,18 @@ class ImportTools extends Command
                         'name' => 'order',
                         'type' => 'integer',
                         'description' => 'Order of the question in the survey',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_question_id',
+                        'type' => 'integer',
+                        'description' => \App\Support\SurveySkipLogic::questionIdToolHelp(),
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'show_if_answer',
+                        'type' => 'string',
+                        'description' => \App\Support\SurveySkipLogic::answerToolHelp(),
                         'required' => false,
                     ],
                 ],
@@ -815,6 +840,12 @@ class ImportTools extends Command
                         'description' => 'ID of the survey',
                         'required' => true,
                     ],
+                    [
+                        'name' => 'kind',
+                        'type' => 'string',
+                        'description' => 'Optional filter: campaign or oneshot',
+                        'required' => false,
+                    ],
                 ],
             ],
             [
@@ -842,20 +873,26 @@ class ImportTools extends Command
                     ],
                     [
                         'name' => 'start_date',
-                        'type' => 'date',
-                        'description' => 'Start date of the campaign',
+                        'type' => 'string',
+                        'description' => 'Start date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
                         'name' => 'end_date',
-                        'type' => 'date',
-                        'description' => 'End date of the campaign',
+                        'type' => 'string',
+                        'description' => 'End date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
                         'name' => 'status',
                         'type' => 'string',
                         'description' => 'Status of the campaign (pending, active, completed)',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'kind',
+                        'type' => 'string',
+                        'description' => 'campaign (default) or oneshot for a single recipient',
                         'required' => false,
                     ],
                 ],
@@ -898,14 +935,14 @@ class ImportTools extends Command
                     ],
                     [
                         'name' => 'start_date',
-                        'type' => 'date',
-                        'description' => 'Start date of the campaign',
+                        'type' => 'string',
+                        'description' => 'Start date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
                         'name' => 'end_date',
-                        'type' => 'date',
-                        'description' => 'End date of the campaign',
+                        'type' => 'string',
+                        'description' => 'End date of the campaign (YYYY-MM-DD)',
                         'required' => false,
                     ],
                     [
@@ -944,7 +981,7 @@ class ImportTools extends Command
             ],
             [
                 'name' => 'survey_campaign_contacts_add',
-                'description' => 'Add contacts to a campaign',
+                'description' => 'Add contacts to a campaign. This write queues for approval before contacts are attached.',
                 'strict' => true,
                 'parameters' => [
                     [
@@ -969,6 +1006,173 @@ class ImportTools extends Command
                         'name' => 'phone',
                         'type' => 'string',
                         'description' => 'Phone number of contact to add',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'name',
+                        'type' => 'string',
+                        'description' => 'Display name for a new or existing contact',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'all_directory_contacts',
+                        'type' => 'boolean',
+                        'description' => 'If true, add every contact from the current user\'s directory',
+                        'required' => false,
+                    ],
+                ],
+            ],
+            [
+                'name' => 'survey_user_contacts_list',
+                'description' => 'List a user\'s directory contacts so they can be added to a survey campaign. Defaults to the current user. Admins may pass user_id.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'user_id',
+                        'type' => 'integer',
+                        'description' => 'User whose contacts to list. Defaults to the acting user.',
+                        'required' => false,
+                    ],
+                ],
+            ],
+            [
+                'name' => 'survey_user_contacts_search',
+                'description' => 'Search a user\'s directory contacts by name, email, or phone to add them to a campaign.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'search_term',
+                        'type' => 'string',
+                        'description' => 'Name, email, or phone to search for',
+                        'required' => true,
+                    ],
+                    [
+                        'name' => 'search_type',
+                        'type' => 'string',
+                        'description' => 'all, name, email, or phone',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'user_id',
+                        'type' => 'integer',
+                        'description' => 'User whose contacts to search. Defaults to the acting user. Admins may pass another user_id.',
+                        'required' => false,
+                    ],
+                ],
+            ],
+            [
+                'name' => 'survey_user_contacts_create',
+                'description' => 'Create a contact in a user\'s directory (or attach an existing email/phone) so it can be added to a survey campaign. Defaults to the current user. Admins may pass user_id.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'name',
+                        'type' => 'string',
+                        'description' => 'Display name for the contact',
+                        'required' => true,
+                    ],
+                    [
+                        'name' => 'email',
+                        'type' => 'string',
+                        'description' => 'Email address. Required if phone is not provided.',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'phone',
+                        'type' => 'string',
+                        'description' => 'Phone number. Required if email is not provided.',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'user_id',
+                        'type' => 'integer',
+                        'description' => 'User whose directory to add the contact to. Defaults to the acting user. Admins may pass another user_id.',
+                        'required' => false,
+                    ],
+                ],
+            ],
+            [
+                'name' => 'survey_oneshot_send',
+                'description' => 'Send a survey to one person. Creates a one-shot campaign (kind=oneshot) for that contact and returns a unique take link. Use this instead of a full campaign when there is a single recipient.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'survey_id',
+                        'type' => 'integer',
+                        'description' => 'ID of the survey to send',
+                        'required' => true,
+                    ],
+                    [
+                        'name' => 'contact_id',
+                        'type' => 'integer',
+                        'description' => 'Existing directory contact ID',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'email',
+                        'type' => 'string',
+                        'description' => 'Email if creating or matching a contact',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'phone',
+                        'type' => 'string',
+                        'description' => 'Phone if creating or matching a contact',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'name',
+                        'type' => 'string',
+                        'description' => 'Contact display name',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'send_email',
+                        'type' => 'boolean',
+                        'description' => 'If true, email the take link when the contact has an email address',
+                        'required' => false,
+                    ],
+                ],
+            ],
+            [
+                'name' => 'survey_campaign_start',
+                'description' => 'Start a campaign. Pass channel=email, sms, or phone as the first outreach method. That queues for approval. Later takes on any channel share the same answers. Do not use survey_start for launching.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'campaign_id',
+                        'type' => 'integer',
+                        'description' => 'ID of the campaign to start',
+                        'required' => true,
+                    ],
+                    [
+                        'name' => 'channel',
+                        'type' => 'string',
+                        'description' => 'First outreach: email, sms, or phone',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'send_email',
+                        'type' => 'boolean',
+                        'description' => 'Also email a take link. Default true unless channel is set.',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'send_sms',
+                        'type' => 'boolean',
+                        'description' => 'Also text a take link',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'send_phone',
+                        'type' => 'boolean',
+                        'description' => 'Also place an outbound survey call',
+                        'required' => false,
+                    ],
+                    [
+                        'name' => 'style',
+                        'type' => 'string',
+                        'description' => 'Call style: casual (default) or formal',
                         'required' => false,
                     ],
                 ],
@@ -2302,6 +2506,11 @@ class ImportTools extends Command
                     'survey_campaign_contacts_get',
                     'survey_campaign_contacts_add',
                     'survey_campaign_contact_remove',
+                    'survey_user_contacts_list',
+                    'survey_user_contacts_search',
+                    'survey_user_contacts_create',
+                    'survey_oneshot_send',
+                    'survey_campaign_start',
                     'survey_campaign_survey_get',
                     'survey_start',
                     'survey_question_next',
@@ -2434,6 +2643,16 @@ class ImportTools extends Command
                     'contact_list',
                     'contact_add',
                     
+                ]
+            ],
+            [
+                'name' => 'Approvals',
+                'description' => 'Let an assistant list, check, approve, or reject queued tool runs. Attach this separately from gated write tools.',
+                'tools' => [
+                    'approval_list',
+                    'approval_check',
+                    'approval_approve',
+                    'approval_reject',
                 ]
             ]
         ];

@@ -19,6 +19,7 @@ use App\Models\PhoneTree;
 use App\Models\PhoneTreeCall;
 use Symfony\Component\Process\Process;
 use App\Models\Pipeline;
+use App\Services\ConversationPathInboundService;
 
 class TwilioVoiceController extends Controller
 {
@@ -41,6 +42,18 @@ class TwilioVoiceController extends Controller
             $from = $request->input('From');
             $to = $request->input('To');
             $callSid = $request->input('CallSid');
+
+            $pathId = app(ConversationPathInboundService::class)->findPathIdByTo($to);
+            if ($pathId) {
+                Log::info('TwilioVoiceController: inbound DID matched conversation path', [
+                    'to' => $to,
+                    'pathId' => $pathId,
+                    'callSid' => $callSid,
+                ]);
+                $response->redirect(url('/api/conversation-path-call/start/'.$pathId), ['method' => 'POST']);
+
+                return response($response)->header('Content-Type', 'text/xml');
+            }
 
             //status = ringing
 
@@ -507,7 +520,7 @@ class TwilioVoiceController extends Controller
 
 
             $connect->stream([
-                'url' => "wss://'.config('app.domain').':'.config('app.ws_port_alt')."/twilio-outbound/{$room}/{$callSid}",
+                'url' => 'wss://'.config('app.domain').':'.config('app.ws_port_alt')."/twilio-outbound/{$room}/{$callSid}",
                 //'track' => 'both',
                 //'mediaFormat' => 'mulaw',
                 //'mediaSampleRate' => '8000',
@@ -687,12 +700,16 @@ class TwilioVoiceController extends Controller
 
                 ]);
 
-                $basePath = config('app.base_path');
-                $command = "nohup /usr/bin/php {$basePath}/artisan bare:assistant-v2 {$room} {$assistant->id} --second-delay=4 >> {$basePath}/storage/logs/assistant_{$room}.log 2>&1 & echo $!";
-                exec($command, $output);
-                $pid = (int)$output[0];
+                $started = \App\Support\BackgroundArtisan::start('assistant_'.$room, [
+                    'bare:assistant-v2',
+                    $room,
+                    (string) $assistant->id,
+                    '--second-delay=4',
+                ]);
+                $command = $started['command'];
+                $pid = $started['pid'];
 
-                Log::info("TwilioVoiceController: handlePhoneTreeMenu: assistant: process started",[$command,$output,$pid]);
+                Log::info("TwilioVoiceController: handlePhoneTreeMenu: assistant: process started",[$command,$pid]);
 
                 Log::info("Command: ".$command);
         
@@ -737,12 +754,16 @@ class TwilioVoiceController extends Controller
                     $room = $callSid . '-' . $pipeline->id;
 
                     // Start the pipeline relay
-                    $basePath = config('app.base_path');
-                    $command = "nohup /usr/bin/php {$basePath}/artisan bare:pipeline {$room} {$conversation->id} --second-delay=4 >> {$basePath}/storage/logs/pipeline_{$room}.log 2>&1 & echo $!";
-                    exec($command, $output);
-                    $pid = (int)$output[0];
+                    $started = \App\Support\BackgroundArtisan::start('pipeline_'.$room, [
+                        'bare:pipeline',
+                        $room,
+                        (string) $conversation->id,
+                        '--second-delay=4',
+                    ]);
+                    $command = $started['command'];
+                    $pid = $started['pid'];
 
-                    Log::info("TwilioVoiceController: handlePhoneTreeMenu: pipeline: process started", [$command, $output, $pid]);
+                    Log::info("TwilioVoiceController: handlePhoneTreeMenu: pipeline: process started", [$command, $pid]);
 
                     // Set up WebSocket connection
                     $url = sprintf(
@@ -870,14 +891,32 @@ class TwilioVoiceController extends Controller
 
             $normalizedTo = $normalizePhoneNumber($to);
 
-            // Find the phone tree either by ID or by phone number
-            if (!$phoneTree) {
-                // Phone number routing - check if the normalized number ends with any of the phone tree numbers
-                $phoneTree = PhoneTree::whereHas('numbers', function($query) use ($normalizedTo) {
-                    $query->where(function($q) use ($normalizedTo) {
-                        $q->where('phone_number', $normalizedTo);
-                    })
-                    ->where('is_active', true);
+            // A conversation path that owns the called number answers, even when
+            // the Twilio webhook names a phone tree.
+            $pathId = app(ConversationPathInboundService::class)->findPathIdByTo($to);
+            if ($pathId) {
+                Log::info('TwilioVoiceController: phone-tree webhook matched conversation path', [
+                    'to' => $to,
+                    'pathId' => $pathId,
+                    'callSid' => $callSid,
+                ]);
+                $response->redirect(url('/api/conversation-path-call/start/'.$pathId), ['method' => 'POST']);
+
+                return response($response)->header('Content-Type', 'text/xml');
+            }
+
+            $treeId = $request->route('phoneTreeId');
+            if (! $phoneTree && $treeId) {
+                $phoneTree = PhoneTree::query()
+                    ->where('id', $treeId)
+                    ->where('is_active', true)
+                    ->first();
+            }
+
+            if (! $phoneTree) {
+                $phoneTree = PhoneTree::whereHas('numbers', function ($query) use ($normalizedTo) {
+                    $query->where('phone_number', $normalizedTo)
+                        ->where('is_active', true);
                 })->where('is_active', true)->first();
             }
 

@@ -5,7 +5,15 @@ namespace App\Providers;
 use Illuminate\Foundation\Support\Providers\AuthServiceProvider as ServiceProvider;
 use Illuminate\Support\Facades\Gate;
 use App\Models\Assistant;
+use App\Models\Contact;
+use App\Models\Conversation;
+use App\Models\Queue;
+use App\Models\Survey;
 use App\Policies\AssistantPolicy;
+use App\Policies\ContactPolicy;
+use App\Policies\ConversationPolicy;
+use App\Policies\QueuePolicy;
+use App\Policies\SurveyPolicy;
 
 class AuthServiceProvider extends ServiceProvider
 {
@@ -16,6 +24,10 @@ class AuthServiceProvider extends ServiceProvider
      */
     protected $policies = [
         Assistant::class => AssistantPolicy::class,
+        Contact::class => ContactPolicy::class,
+        Survey::class => SurveyPolicy::class,
+        Conversation::class => ConversationPolicy::class,
+        Queue::class => QueuePolicy::class,
     ];
 
     /**

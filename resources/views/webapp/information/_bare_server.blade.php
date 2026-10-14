@@ -11,7 +11,7 @@
 
                 <div class="card-body">
                     <div class="alert alert-info">
-                        <i class="fas fa-info-circle"></i> The live stack is the original <strong>BareWebsocketServer</strong> (<code>php artisan bare:server</code>) with the OpenAI relay <strong>bare:assistant-v2</strong>. Dashboard path: <code>wss://{domain}:9502/dashboard/{room}?token={api_token}</code>. Twilio streams use <code>/twilio-inbound/{room}/{callSid}</code>. Relays connect at <code>/openai/{room}/{assistant_id}</code>.
+                        <i class="fas fa-info-circle"></i> The live stack is the original <strong>BareWebsocketServer</strong> (<code>php artisan bare:server</code>) with the OpenAI relay <strong>bare:assistant-v2</strong>. The server runs as systemd unit <code>richbot-bare-server</code> with <code>Restart=always</code> so it comes back if it dies. Dashboard Start/Stop uses that unit. Path: <code>wss://{domain}:9502/dashboard/{room}?token={api_token}</code>. Twilio streams use <code>/twilio-inbound/{room}/{callSid}</code>. Relays connect at <code>/openai/{room}/{assistant_id}</code>.
                     </div>
 
                     <div class="row">
@@ -226,7 +226,8 @@ SSL Configuration:
 - Key: config('app.ssl_key_file')
 - Port: config('app.ws_port_alt') (default 9502)
 - Host: 0.0.0.0
-- Command: php artisan bare:server
+- Command: systemd unit richbot-bare-server → php artisan bare:server
+- Keep-alive: Restart=always
 - Relay: php artisan bare:assistant-v2 {room} {assistant_id}
 
 Dashboard connect:
@@ -244,7 +245,11 @@ Ask the server for state with:
                                 <div class="card">
                                     <div class="card-body">
                                         <pre class="bg-light p-3 rounded">
-# Start the server
+# Preferred: systemd keep-alive (starts on boot, restarts on crash)
+sudo systemctl enable --now richbot-bare-server
+# or from the Bare Websocket dashboard Start button
+
+# Manual (no auto-restart)
 php artisan bare:server
 
 # Start a V2 relay for a specific room

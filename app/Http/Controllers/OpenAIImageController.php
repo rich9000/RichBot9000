@@ -24,10 +24,10 @@ class OpenAIImageController extends Controller
     {
         $validated = $request->validate([
             'prompt' => 'required|string|max:4000',
-            'model' => 'nullable|string|in:dall-e-2,dall-e-3,gpt-image-1',
+            'model' => 'nullable|string|in:dall-e-2,dall-e-3,gpt-image-1,gpt-image-1.5,gpt-image-1-mini,gpt-image-2',
             'n' => 'nullable|integer|min:1|max:10',
-            'size' => 'nullable|string|in:256x256,512x512,1024x1024,1024x1792,1792x1024',
-            'quality' => 'nullable|string|in:standard,hd',
+            'size' => 'nullable|string|in:256x256,512x512,1024x1024,1024x1792,1792x1024,1536x1024,1024x1536,auto',
+            'quality' => 'nullable|string|in:standard,hd,auto,high,medium,low',
             'style' => 'nullable|string|in:vivid,natural',
             'response_format' => 'nullable|string|in:url,b64_json',
             'save_path' => 'nullable|string',
@@ -35,13 +35,15 @@ class OpenAIImageController extends Controller
 
         try {
             $options = array_filter([
-                'model' => $validated['model'] ?? null,
+                'model' => $validated['model'] ?? 'gpt-image-1',
                 'n' => $validated['n'] ?? null,
                 'size' => $validated['size'] ?? null,
                 'quality' => $validated['quality'] ?? null,
                 'style' => $validated['style'] ?? null,
                 'response_format' => $validated['response_format'] ?? null,
-            ]);
+            ], function ($value) {
+                return $value !== null && $value !== '';
+            });
 
             $result = $this->imageService->generateImage($validated['prompt'], $options);
 
@@ -51,7 +53,14 @@ class OpenAIImageController extends Controller
                 if (!Str::endsWith($path, ['.png', '.jpg', '.jpeg', '.webp'])) {
                     $path .= '.png';
                 }
-                $savedPath = $this->imageService->saveImageFromUrl($result['data'][0]['url'], $path);
+                $image = $result['data'][0] ?? [];
+                if (!empty($image['b64_json'])) {
+                    $savedPath = $this->imageService->saveImageFromBase64($image['b64_json'], $path);
+                } elseif (!empty($image['url'])) {
+                    $savedPath = $this->imageService->saveImageFromUrl($image['url'], $path);
+                } else {
+                    $savedPath = null;
+                }
                 $result['saved_path'] = $savedPath;
             }
 

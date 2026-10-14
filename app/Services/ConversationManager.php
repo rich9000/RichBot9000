@@ -25,7 +25,7 @@ class ConversationManager
     public function __construct()
     {
         $this->ollamaApiClient = new OllamaApiClient();
-        $this->toolExecutor = new ToolExecutor();
+        $this->toolExecutor = app(\App\Services\Tools\ToolDispatcher::class);
         $this->ollamaClient =Ollama::client('http://192.168.0.104:11434');
     }
 
@@ -196,24 +196,19 @@ class ConversationManager
                 $tool = $toolInvocation['tool'];
                 $arguments = $toolInvocation['arguments'];
 
-                // Execute the tool using ToolExecutor
-                if (method_exists($this->toolExecutor, $tool)) {
-                    $toolResult = $this->toolExecutor->{$tool}($arguments);
-
-                    if (isset($toolResult['success']) && $toolResult['success']) {
-                        $toolResponse = $toolResult['data'] ?? $toolResult['message'];
-
-                        // Add the tool's response to the conversation
-                        $this->addMessage($conversationId, 'assistant', $toolResponse);
-
-                        // Optionally, send the tool's response back to the assistant for further processing
-                        // For example, to have the assistant continue the conversation based on the tool's output
-                    } else {
-                        $error = $toolResult['error'] ?? 'Unknown error occurred while executing the tool.';
-                        $this->addMessage($conversationId, 'assistant', "Error executing tool: {$error}");
-                    }
-                } else {
-                    $this->addMessage($conversationId, 'assistant', "Requested tool '{$tool}' does not exist.");
+                try {
+                    $conversation = Conversation::find($conversationId);
+                    $toolResult = $this->toolExecutor->execute(
+                        $tool,
+                        $conversation?->user,
+                        $arguments ?? [],
+                        $conversation?->assistant,
+                        $conversation
+                    );
+                    $toolResponse = is_string($toolResult) ? $toolResult : json_encode($toolResult);
+                    $this->addMessage($conversationId, 'assistant', $toolResponse);
+                } catch (\Exception $e) {
+                    $this->addMessage($conversationId, 'assistant', "Error executing tool: {$e->getMessage()}");
                 }
             }
 

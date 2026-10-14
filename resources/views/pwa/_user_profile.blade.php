@@ -312,7 +312,6 @@
         tokens.forEach(token => {
             const tokenHtml = `
             <div class="token-item" id="token-${token.id}">
-                <p><strong>Token:</strong> ${token.plain_text_token}</p>
                 <p><strong>Name:</strong> ${token.name}</p>
                 <p><strong>Last Used At:</strong> ${token.last_used_at}</p>
                 <p><strong>Created At:</strong> ${token.created_at}</p>

@@ -17,6 +17,11 @@ use App\Http\Controllers\ApiAssistantsController;
 use App\Http\Controllers\OpenAiApiController;
 use App\Http\Controllers\WebRTCController;
 use App\Http\Controllers\BareWebsocketServerController;
+use App\Http\Controllers\AdminStatusController;
+use App\Http\Controllers\UsageController;
+use App\Http\Controllers\TokenBudgetController;
+use App\Http\Controllers\MailPortalController;
+use App\Http\Controllers\SignalServerController;
 use App\Http\Controllers\VideoUploadController;
 
 use App\Http\Controllers\BambooHRProxyController;
@@ -27,13 +32,20 @@ use App\Http\Controllers\ApiFileController;
 use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\TaskController;
 use App\Http\Controllers\SmsController;
+use App\Http\Controllers\PhoneNumberController;
 use App\Http\Controllers\AppointmentController;
+use App\Http\Controllers\PageNoteController;
+use App\Http\Controllers\SkillController;
+use App\Http\Controllers\FeedController;
 use App\Http\Controllers\OllamaStatusController;
 use App\Http\Controllers\RemoteRichbotController;
 use App\Http\Controllers\MediaTriggerController;
 use App\Http\Controllers\ConversationController;
 use App\Http\Controllers\AssistantController;
 use App\Http\Controllers\ToolController;
+use App\Http\Controllers\ToolApprovalController;
+use App\Http\Controllers\EasyModeController;
+use App\Http\Controllers\TeleprompterController;
 use App\Http\Controllers\PipelineController;
 use App\Http\Controllers\StageController;
 use App\Http\Controllers\AudioController;
@@ -45,10 +57,13 @@ use App\Http\Controllers\SqlRequestController;
 use App\Http\Controllers\CliRequestController;
 use App\Models\ScheduledCronbot;
 use App\Http\Controllers\ScheduledCronbotController;
+use App\Http\Controllers\QueueController;
+use App\Http\Controllers\QueueWebhookController;
 use App\Http\Controllers\ApiExecutorController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\IntegrationController;
 use App\Http\Controllers\ContactController;
+use App\Http\Controllers\ContactListController;
 use App\Http\Controllers\TwilioVoiceController;
 use App\Http\Middleware\TwilioVerify;
 use App\Http\Middleware\ValidateTwilioRequest;
@@ -57,6 +72,9 @@ use App\Http\Controllers\SurveyController;
 use App\Http\Controllers\SurveyQuestionController;
 use App\Http\Controllers\SurveyCampaignController;
 use App\Http\Controllers\SurveyResponseController;
+use App\Http\Controllers\SurveyTakeController;
+use App\Http\Controllers\MeetingController;
+use App\Http\Controllers\MeetingJoinController;
 use App\Http\Controllers\PhoneTreeController;
 use App\Http\Controllers\PhoneTreeNumberController;
 use App\Http\Controllers\PhoneTreeMenuController;
@@ -74,6 +92,11 @@ use App\Http\Controllers\ScriptController;
 use App\Http\Controllers\ConversationPathCallController;
 use App\Http\Controllers\OpenAIImageController;
 use App\Http\Controllers\UserToolGroupController;
+use App\Http\Controllers\MeCatalogController;
+use App\Http\Controllers\AdminCatalogController;
+use App\Http\Controllers\McpInboundController;
+use App\Http\Controllers\McpOAuthController;
+use App\Http\Controllers\McpServerController;
 
 
 
@@ -100,10 +123,24 @@ Route::prefix('voice')->group(function () {
     Route::post('/tech-support', [TwilioVoiceController::class, 'techSupportOptions'])->name('tech-support-options');
     Route::post('/recording-status', [TwilioVoiceController::class, 'recordingStatus'])->name('recording-status');
     Route::post('/stream-status', [TwilioVoiceController::class, 'streamStatus'])->name('stream-status');
-    Route::get('/token', [TwilioVoiceController::class, 'generateToken'])->name('voice.token');
+    Route::get('/token', [TwilioVoiceController::class, 'generateToken'])->middleware('auth:sanctum')->name('voice.token');
 });
 
-Route::get('/display/{id}', [DisplayController::class, 'show']);
+Route::get('/displays/shared/{display}', [DisplayController::class, 'shared']);
+Route::get('/display/{id}', [DisplayController::class, 'legacy']);
+
+Route::get('/survey-take/{token}', [SurveyTakeController::class, 'show']);
+Route::post('/survey-take/{token}', [SurveyTakeController::class, 'store']);
+Route::get('/queues/hooks/{token}', [QueueWebhookController::class, 'show'])->middleware('throttle:60,1');
+Route::post('/queues/hooks/{token}', [QueueWebhookController::class, 'store'])->middleware('throttle:60,1');
+Route::get('/queues/hooks/{token}/items/{id}', [QueueWebhookController::class, 'item'])
+    ->middleware('throttle:60,1')
+    ->where('id', '[^/]+');
+
+Route::get('/meetings/join/{token}', [MeetingJoinController::class, 'show']);
+Route::post('/meetings/join/{token}/heartbeat', [MeetingJoinController::class, 'heartbeat']);
+Route::post('/meetings/join/{token}/recordings', [MeetingJoinController::class, 'startRecording']);
+Route::post('/meetings/join/{token}/recordings/{recording}/chunks', [MeetingJoinController::class, 'chunk']);
 
 Route::middleware('auth:sanctum')->group(function () {
 
@@ -125,22 +162,52 @@ Route::middleware('auth:sanctum')->group(function () {
         // Campaign routes
         Route::get('/{survey}/campaigns', [SurveyCampaignController::class, 'index']);
         Route::post('/{survey}/campaigns', [SurveyCampaignController::class, 'store']);
+        Route::post('/{survey}/oneshot', [SurveyCampaignController::class, 'oneshot']);
     });
 
     // Standalone campaign routes
     Route::prefix('survey-campaigns')->group(function () {
         Route::get('/{campaign}', [SurveyCampaignController::class, 'show']);
         Route::put('/{campaign}', [SurveyCampaignController::class, 'update']);
+        Route::post('/{campaign}/completion-run', [SurveyCampaignController::class, 'runCompletion']);
         Route::delete('/{campaign}', [SurveyCampaignController::class, 'destroy']);
         Route::get('/{campaign}/contacts', [SurveyCampaignController::class, 'getContacts']);
         Route::post('/{campaign}/contacts', [SurveyCampaignController::class, 'addContacts']);
         Route::delete('/{campaign}/contacts/{surveyContact}', [SurveyCampaignController::class, 'removeContact']);
         Route::post('/{campaign}/contacts/{surveyContact}/start-survey', [SurveyCampaignController::class, 'startSurvey']);
+        Route::post('/{campaign}/contacts/{surveyContact}/take-link', [SurveyCampaignController::class, 'issueTakeLink']);
+        Route::get('/{campaign}/responses', [SurveyResponseController::class, 'getResponses']);
     });
 
     Route::prefix('survey-responses')->group(function () {
         Route::get('/{response}', [SurveyResponseController::class, 'show']);
     });
+
+    Route::get('/page-notes', [PageNoteController::class, 'index']);
+    Route::post('/page-notes', [PageNoteController::class, 'store']);
+    Route::get('/page-notes/{pageNote}', [PageNoteController::class, 'show']);
+    Route::put('/page-notes/{pageNote}', [PageNoteController::class, 'update']);
+
+    Route::get('/skills', [SkillController::class, 'index']);
+    Route::post('/skills', [SkillController::class, 'store']);
+    Route::get('/skills/{skill}', [SkillController::class, 'show']);
+    Route::put('/skills/{skill}', [SkillController::class, 'update']);
+    Route::get('/skill-groups', [SkillController::class, 'groups']);
+    Route::post('/skill-groups', [SkillController::class, 'storeGroup']);
+    Route::put('/skill-groups/{skillGroup}', [SkillController::class, 'updateGroup']);
+
+    Route::get('/displays', [DisplayController::class, 'index']);
+    Route::get('/displays/named/{name}', [DisplayController::class, 'named']);
+    Route::get('/displays/{display}', [DisplayController::class, 'show']);
+
+    Route::get('/feeds', [FeedController::class, 'index']);
+    Route::post('/feeds', [FeedController::class, 'store']);
+    Route::get('/feeds/{slug}', [FeedController::class, 'show']);
+    Route::put('/feeds/{slug}', [FeedController::class, 'update']);
+    Route::get('/feeds/{slug}/posts', [FeedController::class, 'posts']);
+    Route::post('/feeds/{slug}/posts', [FeedController::class, 'storePost']);
+    Route::put('/feeds/{slug}/posts/{post}', [FeedController::class, 'updatePost']);
+    Route::delete('/feeds/{slug}/posts/{post}', [FeedController::class, 'destroyPost']);
 
 
     Route::prefix('webrtc')->group(function () {
@@ -158,6 +225,27 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/stop', [BareWebsocketServerController::class, 'stop']);
         Route::post('/restart', [BareWebsocketServerController::class, 'restart']);
     });
+
+    Route::get('/admin/twilio-status', [AdminStatusController::class, 'twilio']);
+    Route::get('/admin/openai-status', [AdminStatusController::class, 'openai']);
+    Route::get('/admin/openai-logs', [AdminStatusController::class, 'openaiLogs']);
+    Route::get('/admin/usage', [UsageController::class, 'admin']);
+    Route::get('/usage', [UsageController::class, 'mine']);
+    Route::get('/token-packs', [TokenBudgetController::class, 'packs']);
+    Route::post('/token-purchases', [TokenBudgetController::class, 'createPurchase']);
+    Route::post('/token-purchases/confirm', [TokenBudgetController::class, 'confirmPurchase']);
+    Route::put('/admin/users/{user}/token-budget', [TokenBudgetController::class, 'update']);
+    Route::post('/admin/users/{user}/token-grants', [TokenBudgetController::class, 'grant']);
+    Route::get('/admin/signal-servers', [SignalServerController::class, 'index']);
+    Route::post('/admin/signal-servers', [SignalServerController::class, 'store']);
+    Route::put('/admin/signal-servers/{signalServer}', [SignalServerController::class, 'update']);
+    Route::delete('/admin/signal-servers/{signalServer}', [SignalServerController::class, 'destroy']);
+    Route::get('/admin/mail', [MailPortalController::class, 'overview']);
+    Route::post('/admin/mail/mailboxes', [MailPortalController::class, 'storeMailbox']);
+    Route::patch('/admin/mail/mailboxes', [MailPortalController::class, 'updateMailbox']);
+    Route::post('/admin/mail/mailboxes/reset-password', [MailPortalController::class, 'resetPassword']);
+    Route::delete('/admin/mail/mailboxes', [MailPortalController::class, 'destroyMailbox']);
+    Route::post('/admin/mail/messages', [MailPortalController::class, 'messages']);
     
 
 
@@ -231,10 +319,53 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('tools/{tool}/parameters/{parameter}', [ToolController::class, 'deleteParameter']);
     Route::get('/tools', [ToolController::class, 'index'])->name('tools.index');
     Route::post('/tools/{id}/test', [ToolController::class, 'testTool'])->name('tools.test');
+    Route::get('/tool-approvals', [ToolApprovalController::class, 'index']);
+    Route::get('/tool-approvals/summary', [ToolApprovalController::class, 'summary']);
+    Route::get('/tool-approvals/{id}', [ToolApprovalController::class, 'show']);
+    Route::post('/tool-approvals/{id}/approve', [ToolApprovalController::class, 'approve']);
+    Route::post('/tool-approvals/{id}/reject', [ToolApprovalController::class, 'reject']);
 
     Route::get('/ollama_assistants', [AssistantController::class, 'index']);
     Route::get('/assistants', [AssistantController::class, 'index'])->name('assistants.index');
-    Route::get('/user_assistants', [AssistantController::class, 'index']);
+    Route::get('/user_assistants', [MeCatalogController::class, 'assistants']);
+
+    Route::get('/me/assistants', [MeCatalogController::class, 'assistants']);
+    Route::get('/me/tools', [MeCatalogController::class, 'tools']);
+    Route::get('/me/tool-groups', [MeCatalogController::class, 'toolGroups']);
+    Route::post('/me/assistants/{assistant}/mcp-token', [MeCatalogController::class, 'mintMcpToken']);
+    Route::get('/me/mcp-servers', [McpServerController::class, 'index']);
+    Route::post('/me/mcp-servers', [McpServerController::class, 'store']);
+    Route::get('/me/mcp-servers/notes', [McpServerController::class, 'notes']);
+    Route::get('/me/mcp-servers/media', [McpServerController::class, 'media']);
+    Route::get('/documents', [\App\Http\Controllers\DocumentController::class, 'index']);
+    Route::post('/documents', [\App\Http\Controllers\DocumentController::class, 'store']);
+    Route::get('/documents/{document}', [\App\Http\Controllers\DocumentController::class, 'show']);
+    Route::put('/documents/{document}', [\App\Http\Controllers\DocumentController::class, 'update']);
+    Route::delete('/documents/{document}', [\App\Http\Controllers\DocumentController::class, 'destroy']);
+    Route::get('/documents/{document}/serve', [\App\Http\Controllers\DocumentController::class, 'serve']);
+    Route::get('/me/mcp-servers/{mcpServer}', [McpServerController::class, 'show']);
+    Route::put('/me/mcp-servers/{mcpServer}', [McpServerController::class, 'update']);
+    Route::delete('/me/mcp-servers/{mcpServer}', [McpServerController::class, 'destroy']);
+    Route::post('/me/mcp-servers/{mcpServer}/sync-tools', [McpServerController::class, 'syncTools']);
+    Route::post('/me/mcp-servers/{mcpServer}/tokens', [McpServerController::class, 'mintToken']);
+    Route::post('/me/mcp-servers/{mcpServer}/resources', [McpServerController::class, 'storeResource']);
+    Route::delete('/me/mcp-servers/{mcpServer}/resources/{mcpServerResource}', [McpServerController::class, 'destroyResource']);
+    Route::get('/me/mcp-connections', [MeCatalogController::class, 'mcpConnections']);
+    Route::post('/me/mcp-connections', [MeCatalogController::class, 'storeMcpConnection']);
+    Route::post('/me/mcp-connections/{mcpConnection}/sync', [MeCatalogController::class, 'syncMcpConnection']);
+    Route::post('/me/mcp-connections/{mcpConnection}/oauth-start', [MeCatalogController::class, 'oauthStart']);
+    Route::delete('/me/mcp-connections/{mcpConnection}', [MeCatalogController::class, 'destroyMcpConnection']);
+    Route::post('/me/mcp-oauth/complete', [MeCatalogController::class, 'completeInboundOAuth']);
+
+    Route::get('/admin/catalog/users', [AdminCatalogController::class, 'users']);
+    Route::get('/admin/catalog/assistants', [AdminCatalogController::class, 'assistants']);
+    Route::put('/admin/catalog/assistants/{assistant}/assign', [AdminCatalogController::class, 'assignAssistant']);
+    Route::get('/admin/mcp-connections', [AdminCatalogController::class, 'mcpConnections']);
+    Route::post('/admin/mcp-connections', [AdminCatalogController::class, 'storeMcpConnection']);
+    Route::post('/admin/mcp-connections/{mcpConnection}/sync', [AdminCatalogController::class, 'syncMcpConnection']);
+    Route::post('/admin/mcp-connections/{mcpConnection}/oauth-start', [AdminCatalogController::class, 'oauthStart']);
+    Route::delete('/admin/mcp-connections/{mcpConnection}', [AdminCatalogController::class, 'destroyMcpConnection']);
+    Route::put('/tool-groups/{toolGroup}/users', [ToolGroupController::class, 'assignUsers']);
 
     Route::get('/assistants/{id}', [AssistantController::class, 'show']);
     Route::post('/assistants', [AssistantController::class, 'store']);
@@ -246,12 +377,20 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/stats', [DashboardController::class, 'getStats']);
         Route::get('/activity', [DashboardController::class, 'getActivity']);
         Route::get('/upcoming-cronbots', [DashboardController::class, 'getUpcomingCronbots']);
+        Route::get('/admin', [DashboardController::class, 'adminOverview']);
     });
 
     Route::apiResource('contacts', ContactController::class);
     Route::post('contacts/{contact}/opt-in', [ContactController::class, 'optIn']);
     Route::post('/contacts/{contact}/start-opt-in', [ContactController::class, 'startOptInProcess']);
     Route::post('/contacts/{contact}/opt-out', [ContactController::class, 'optOut']);
+    Route::get('/contact-groups', [ContactListController::class, 'index']);
+    Route::post('/contact-groups', [ContactListController::class, 'store']);
+    Route::get('/contact-groups/{contactList}', [ContactListController::class, 'show']);
+    Route::put('/contact-groups/{contactList}', [ContactListController::class, 'update']);
+    Route::delete('/contact-groups/{contactList}', [ContactListController::class, 'destroy']);
+    Route::post('/contact-groups/{contactList}/members', [ContactListController::class, 'addMember']);
+    Route::delete('/contact-groups/{contactList}/members/{contact}', [ContactListController::class, 'removeMember']);
 
     // Conversation Paths
     Route::prefix('conversation-paths')->group(function () {
@@ -263,7 +402,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
 });
-Route::post('/login', [RemoteRichbotController::class, 'login']);
+Route::post('/remote-richbots/login', [RemoteRichbotController::class, 'login'])->middleware('throttle:10,1');
 
 // Remote-Richbot Management
 Route::middleware('auth:sanctum')->group(function () {
@@ -274,10 +413,15 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/remote-richbots/{remote_richbot_id}/media', [RemoteRichbotController::class, 'uploadMedia']);
     Route::post('/remote-richbots/{remote_richbot_id}/events', [RemoteRichbotController::class, 'receiveEvent']);
 
+        Route::get('/remote-richbots', [RemoteRichbotController::class, 'index']);
+        Route::get('/remote-richbots/{id}', [RemoteRichbotController::class, 'show']);
         Route::get('/remote-richbot/{id}', [RemoteRichbotController::class, 'show']);
         Route::put('/remote-richbot/command/{command}', [RemoteRichbotController::class, 'updateCommand']);
         Route::post('/remote-richbot/command/{command}', [RemoteRichbotController::class, 'updateCommand']);
+        Route::post('/remote-richbots/{id}/command', [RemoteRichbotController::class, 'sendCommand']);
         Route::post('/remote-richbot/{id}/send-command', [RemoteRichbotController::class, 'sendCommand']);
+        Route::post('/remote-richbots/{id}/attach', [RemoteRichbotController::class, 'attachAssistant']);
+        Route::patch('/remote-richbots/{id}/settings', [RemoteRichbotController::class, 'updateSettings']);
 
 
 
@@ -302,13 +446,47 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('scheduled-cronbots/{scheduled_cronbot}', [ScheduledCronbotController::class, 'update'])->name('scheduled-cronbots.update');
     Route::delete('scheduled-cronbots/{scheduled_cronbot}', [ScheduledCronbotController::class, 'destroy'])->name('scheduled-cronbots.destroy');
 
+    Route::get('queues', [QueueController::class, 'index']);
+    Route::post('queues', [QueueController::class, 'store']);
+    Route::get('queues/{queue}', [QueueController::class, 'show']);
+    Route::put('queues/{queue}', [QueueController::class, 'update']);
+    Route::delete('queues/{queue}', [QueueController::class, 'destroy']);
+    Route::post('queues/{queue}/step', [QueueController::class, 'step']);
+    Route::post('queues/{queue}/webhook-token', [QueueController::class, 'rotateWebhook']);
+    Route::post('queues/{queue}/callback-token', [QueueController::class, 'rotateCallbackToken']);
+
 
     Route::apiResource('appointments', AppointmentController::class);
+    Route::get('/meeting-takeaway-presets', [MeetingController::class, 'presets']);
+    Route::get('/meetings', [MeetingController::class, 'index']);
+    Route::post('/meetings', [MeetingController::class, 'store']);
+    Route::get('/meetings/{meeting}', [MeetingController::class, 'show']);
+    Route::put('/meetings/{meeting}', [MeetingController::class, 'update']);
+    Route::delete('/meetings/{meeting}', [MeetingController::class, 'destroy']);
+    Route::post('/meetings/{meeting}/members', [MeetingController::class, 'addMember']);
+    Route::post('/meetings/{meeting}/members/{member}/invite', [MeetingController::class, 'inviteMember']);
+    Route::delete('/meetings/{meeting}/members/{member}', [MeetingController::class, 'destroyMember']);
+    Route::post('/meetings/{meeting}/agenda', [MeetingController::class, 'storeAgenda']);
+    Route::put('/meetings/{meeting}/agenda/{item}', [MeetingController::class, 'updateAgenda']);
+    Route::delete('/meetings/{meeting}/agenda/{item}', [MeetingController::class, 'destroyAgenda']);
+    Route::post('/meetings/{meeting}/agenda/{item}/slides', [MeetingController::class, 'storeSlide']);
+    Route::put('/meetings/{meeting}/agenda/{item}/slides/{slide}', [MeetingController::class, 'updateSlide']);
+    Route::delete('/meetings/{meeting}/agenda/{item}/slides/{slide}', [MeetingController::class, 'destroySlide']);
+    Route::post('/meetings/{meeting}/start', [MeetingController::class, 'start']);
+    Route::post('/meetings/{meeting}/cursor', [MeetingController::class, 'cursor']);
+    Route::post('/meetings/{meeting}/end', [MeetingController::class, 'end']);
+    Route::post('/meetings/{meeting}/process', [MeetingController::class, 'process']);
+    Route::post('/meetings/{meeting}/recordings', [MeetingController::class, 'storeRecording']);
+    Route::post('/meetings/{meeting}/recordings/{recording}/chunks', [MeetingController::class, 'storeChunk']);
+    Route::post('/meetings/{meeting}/action-items', [MeetingController::class, 'storeActionItem']);
+    Route::put('/meetings/{meeting}/action-items/{item}', [MeetingController::class, 'updateActionItem']);
+    Route::delete('/meetings/{meeting}/action-items/{item}', [MeetingController::class, 'destroyActionItem']);
     Route::get('/ollama/status', [OllamaStatusController::class, 'getStatus'])->name('ollama.status');
 
 // Existing status route
     Route::post('/ollama/pull-model', [OllamaStatusController::class, 'pullModel']);
 
+    Route::get('/models/default', [ModelController::class, 'defaults']);
     Route::get('/models', [ModelController::class, 'index']);
     Route::post('/models', [ModelController::class, 'store']);
     Route::get('/models/{id}', [ModelController::class, 'show']);
@@ -317,19 +495,53 @@ Route::middleware('auth:sanctum')->group(function () {
 
 
     Route::post('/conversations/assistant/{assistant}/start',[ConversationController::class, 'createAssistantConversation']);
+    Route::post('/conversations/path/{id}/start',[ConversationController::class, 'createPathConversation']);
+    Route::post('/conversations/orchestrator/{orchestrator}/start', [\App\Http\Controllers\OrchestratorController::class, 'start']);
+    Route::get('/orchestrators', [\App\Http\Controllers\OrchestratorController::class, 'index']);
+    Route::get('/orchestrators/{orchestrator}', [\App\Http\Controllers\OrchestratorController::class, 'show']);
+    Route::get('/admin/orchestrators', [\App\Http\Controllers\OrchestratorController::class, 'adminIndex']);
+    Route::post('/admin/orchestrators', [\App\Http\Controllers\OrchestratorController::class, 'store']);
+    Route::get('/admin/orchestrators/{orchestrator}', [\App\Http\Controllers\OrchestratorController::class, 'adminShow']);
+    Route::put('/admin/orchestrators/{orchestrator}', [\App\Http\Controllers\OrchestratorController::class, 'update']);
+    Route::delete('/admin/orchestrators/{orchestrator}', [\App\Http\Controllers\OrchestratorController::class, 'destroy']);
+    Route::put('/admin/orchestrators/{orchestrator}/assistants', [\App\Http\Controllers\OrchestratorController::class, 'syncAssistants']);
+    Route::get('/admin/playbooks', [\App\Http\Controllers\PlaybookController::class, 'adminIndex']);
+    Route::post('/admin/playbooks', [\App\Http\Controllers\PlaybookController::class, 'store']);
+    Route::get('/admin/playbooks/{playbook}', [\App\Http\Controllers\PlaybookController::class, 'adminShow']);
+    Route::put('/admin/playbooks/{playbook}', [\App\Http\Controllers\PlaybookController::class, 'update']);
+    Route::delete('/admin/playbooks/{playbook}', [\App\Http\Controllers\PlaybookController::class, 'destroy']);
+    Route::put('/admin/playbooks/{playbook}/steps', [\App\Http\Controllers\PlaybookController::class, 'syncSteps']);
+    Route::post('/playbooks/run', [\App\Http\Controllers\PlaybookRunController::class, 'store']);
+    Route::get('/jobs/{job}', [\App\Http\Controllers\PlaybookRunController::class, 'show']);
+    Route::post('/jobs/{job}/cancel', [\App\Http\Controllers\PlaybookRunController::class, 'cancel']);
     Route::post('/conversations/create', [ConversationController::class, 'createConversation']);
     Route::post('/conversations/pipeline_create/{pipeline}', [ConversationController::class, 'createPipelineConversation']);
     Route::post('/conversations', [ConversationController::class, 'store']);
     Route::post('/conversations/send-message', [ConversationController::class, 'sendMessage']);
     Route::get('/conversations/get-messages', [ConversationController::class, 'getMessages']);
 
+    Route::post('/conversations/{id}/signal-relay', [ConversationController::class, 'signalRelay']);
     Route::get('/conversations/{id}', [ConversationController::class, 'show']);
     Route::get('/conversations/{id}/messages', [ConversationController::class, 'getMessages']);
     Route::post('/conversations/{id}/messages', [ConversationController::class, 'sendMessage']);
+    Route::post('/conversations/{id}/messages/stream', [ConversationController::class, 'sendMessageStream']);
+    Route::post('/conversations/{id}/ai-jobs/{job}/cancel', [\App\Http\Controllers\PlaybookController::class, 'cancelJob']);
+    Route::post('/conversations/{id}/voice/session', [ConversationController::class, 'startVoiceSession']);
     Route::post('/conversations/{id}/audio', [ConversationController::class, 'postAudio']);
     Route::get('/conversations/{id}/audio', [ConversationController::class, 'getAudio']);
 
     Route::post('/conversations/switch-assistant', [ConversationController::class, 'switchAssistant']);
+
+    Route::get('/easy-mode/{page}', [EasyModeController::class, 'show']);
+    Route::post('/easy-mode', [EasyModeController::class, 'start']);
+    Route::post('/easy-mode/transcribe', [EasyModeController::class, 'transcribe']);
+    Route::post('/easy-mode/confirm-delete', [EasyModeController::class, 'confirmDelete']);
+    Route::post('/teleprompter/session', [TeleprompterController::class, 'session']);
+    Route::post('/teleprompter/session/{conversation}/hear', [TeleprompterController::class, 'hear']);
+    Route::post('/teleprompter/session/{conversation}/stop', [TeleprompterController::class, 'stop']);
+    Route::get('/teleprompter/rooms', [TeleprompterController::class, 'rooms']);
+    Route::post('/teleprompter/room', [TeleprompterController::class, 'room']);
+    Route::post('/teleprompter/join', [TeleprompterController::class, 'join'])->middleware('throttle:teleprompter-join');
 
     Route::post('/ollama/stable-diffusion/generate-image', [OllamaStatusController::class, 'generateImageStableDiffusion']);
 
@@ -342,11 +554,17 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/ollama/vision-model', [OllamaStatusController::class, 'imageVision']);
     Route::post('/ollama/image-vision', [OllamaStatusController::class, 'imageVision']);
     Route::post('/ollama/generate-embeddings', [OllamaStatusController::class, 'generateEmbeddings']);
-    Route::resource('projects', ProjectController::class);
+    Route::resource('projects', ProjectController::class)->except(['create', 'edit']);
+    Route::post('projects/{project}/tasks', [ProjectController::class, 'storeTask']);
+    Route::put('projects/{project}/tasks/{task}', [ProjectController::class, 'updateTask']);
+    Route::delete('projects/{project}/tasks/{task}', [ProjectController::class, 'destroyTask']);
     Route::resource('tasks', TaskController::class);
 
     // Route to display SMS messages (supports view and JSON)
     Route::get('/sms', [SmsController::class, 'index'])->name('sms.index');
+    Route::post('/sms/send', [SmsController::class, 'send']);
+    Route::get('/sms/status', [SmsController::class, 'status']);
+    Route::get('/sms/twilio', [SmsController::class, 'twilioLog']);
 
     // File Uploads
     Route::post('/upload', [ApiFileController::class, 'upload'])->name('uploadFile');
@@ -400,7 +618,7 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 //Route::post('/upload-video', [VideoUploadController::class, 'upload'])->name('upload.video');
-Route::post('/upload-video', [VideoUploadController::class, 'upload'])->name('api.upload.video');
+Route::post('/upload-video', [VideoUploadController::class, 'upload'])->middleware('auth:sanctum')->name('api.upload.video');
 Route::post('/signal', [WebRTCController::class, 'signal']);
 Route::post('/ice-candidate', [WebRTCController::class, 'handleIceCandidate']);
 
@@ -415,9 +633,12 @@ Route::middleware('auth:sanctum')->group(function () {
 
 Route::middleware('auth:sanctum')->get('/user',[UserController::class, 'show']);
 
+Route::middleware('auth:sanctum')->put('/profile', [ProfileController::class, 'updateProfile']);
+Route::middleware('auth:sanctum')->post('/notification-preferences', [ProfileController::class, 'updateNotificationPreferences']);
+
 // Auth routes
-Route::post('/login', [ApiAuthController::class, 'login'])->name('api.login');
-Route::post('/register', [RegisteredUserController::class, 'store'])->name('api.register');
+Route::post('/login', [ApiAuthController::class, 'login'])->middleware('throttle:10,1')->name('api.login');
+Route::post('/register', [RegisteredUserController::class, 'store'])->middleware('throttle:6,1')->name('api.register');
 
 Route::middleware('auth:sanctum')->post('/logout', [ApiAuthController::class, 'logout'])->name('api.logout');
 // Content routes
@@ -491,7 +712,9 @@ Route::middleware('auth:sanctum')->prefix('openai')->group(function () {
 
 
 
-Route::get('/conversations', [ConversationController::class, 'index']);
+Route::middleware('auth:sanctum')->get('/conversation-list', [ConversationController::class, 'index']);
+Route::middleware('auth:sanctum')->post('/admin/call-records/purge', [\App\Http\Controllers\CallRecordController::class, 'purge']);
+Route::middleware('auth:sanctum')->put('/admin/call-records/retention', [\App\Http\Controllers\CallRecordController::class, 'retention']);
 
 /*
 Route::post('/login', [ApiAuthController::class, 'login']);
@@ -657,11 +880,13 @@ Route::middleware('auth:sanctum')->group(function () {
 Route::get('audio-files/{audioFile}/serve', [AudioManagerController::class, 'serveAudio']);
 
 // Phone Tree Scripts
-Route::get('/phone-trees/{phoneTree}/scripts', [PhoneTreeScriptController::class, 'index'])->name('phone-tree-scripts.index');
-Route::post('/phone-trees/{phoneTree}/scripts', [PhoneTreeScriptController::class, 'store'])->name('phone-tree-scripts.store');
-Route::get('/phone-trees/{phoneTree}/scripts/{script}', [PhoneTreeScriptController::class, 'show'])->name('phone-tree-scripts.show');
-Route::put('/phone-trees/{phoneTree}/scripts/{script}', [PhoneTreeScriptController::class, 'update'])->name('phone-tree-scripts.update');
-Route::delete('/phone-trees/{phoneTree}/scripts/{script}', [PhoneTreeScriptController::class, 'destroy'])->name('phone-tree-scripts.destroy');
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/phone-trees/{phoneTree}/scripts', [PhoneTreeScriptController::class, 'index'])->name('phone-tree-scripts.index');
+    Route::post('/phone-trees/{phoneTree}/scripts', [PhoneTreeScriptController::class, 'store'])->name('phone-tree-scripts.store');
+    Route::get('/phone-trees/{phoneTree}/scripts/{script}', [PhoneTreeScriptController::class, 'show'])->name('phone-tree-scripts.show');
+    Route::put('/phone-trees/{phoneTree}/scripts/{script}', [PhoneTreeScriptController::class, 'update'])->name('phone-tree-scripts.update');
+    Route::delete('/phone-trees/{phoneTree}/scripts/{script}', [PhoneTreeScriptController::class, 'destroy'])->name('phone-tree-scripts.destroy');
+});
 
 Route::middleware('auth:sanctum')->group(function () {
     // Tool Groups API
@@ -672,6 +897,19 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('/tool-groups/{toolGroup}', [ToolGroupController::class, 'destroy']);
 
     
+});
+
+Route::middleware('auth:sanctum')->prefix('phone-numbers')->group(function () {
+    Route::get('/', [PhoneNumberController::class, 'index']);
+    Route::post('/', [PhoneNumberController::class, 'store']);
+    Route::get('/{phoneNumber}', [PhoneNumberController::class, 'show']);
+    Route::put('/{phoneNumber}', [PhoneNumberController::class, 'update']);
+    Route::post('/{phoneNumber}/active', [PhoneNumberController::class, 'setActive']);
+    Route::post('/{phoneNumber}/default', [PhoneNumberController::class, 'setDefault']);
+    Route::post('/{phoneNumber}/test', [PhoneNumberController::class, 'test']);
+    Route::post('/{phoneNumber}/assign', [PhoneNumberController::class, 'assign']);
+    Route::post('/{phoneNumber}/unassign', [PhoneNumberController::class, 'unassign']);
+    Route::delete('/{phoneNumber}', [PhoneNumberController::class, 'destroy']);
 });
 
 // Conversation Path Routes
@@ -707,8 +945,11 @@ Route::get('/conversation-path-call/continue/{conversationId}', [ConversationPat
 
 Route::post('/conversation-path-call/dtmf/{conversationId}', [\App\Http\Controllers\ConversationPathCallController::class, 'handleDtmfSelection']);
 
+// Admin callback answer (Twilio, no auth; one-time token + CallSid check)
+Route::post('/admin-callback/{conversationId}/answer', [\App\Http\Controllers\AdminCallbackController::class, 'answer']);
+
 // OpenAI Image Generation Routes
-Route::prefix('openai/images')->group(function () {
+Route::middleware('auth:sanctum')->prefix('openai/images')->group(function () {
     Route::post('/generate', [OpenAIImageController::class, 'generateImage']);
     Route::post('/edit', [OpenAIImageController::class, 'editImage']);
     Route::post('/variation', [OpenAIImageController::class, 'createVariation']);
@@ -720,6 +961,12 @@ Route::prefix('bare/call')->group(function () {
     Route::post('/{callId}/end', [App\Http\Controllers\BareCallController::class, 'endCall']);
     Route::get('/{callId}/status', [App\Http\Controllers\BareCallController::class, 'getCallStatus']);
     Route::post('/conversation/{conversationId}/handle', [App\Http\Controllers\BareCallController::class, 'handleCall']);
+});
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::post('/assistant/call', [App\Http\Controllers\BareCallController::class, 'startCall']);
+    Route::delete('/assistant/call/{callId}', [App\Http\Controllers\BareCallController::class, 'endCall']);
+    Route::get('/assistant/call/{callId}/status', [App\Http\Controllers\BareCallController::class, 'getCallStatus']);
 });
 
 // File Browser Routes
@@ -743,6 +990,15 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::put('/users/{user}/tool-groups', [UserToolGroupController::class, 'updateUserToolGroups']);
 });
 
+Route::options('/mcp', [McpOAuthController::class, 'preflight']);
+Route::options('/mcp/{any}', [McpOAuthController::class, 'preflight'])->where('any', '.*');
+Route::post('/mcp/oauth/register', [McpOAuthController::class, 'register']);
+Route::post('/mcp/oauth/login', [McpOAuthController::class, 'login'])->middleware('throttle:10,1');
+Route::post('/mcp/oauth/token', [McpOAuthController::class, 'token']);
+Route::match(['GET', 'POST'], '/mcp', [McpInboundController::class, 'handle']);
+Route::match(['GET', 'POST'], '/mcp/{slug}', [McpInboundController::class, 'handle']);
+Route::get('/me/mcp-connections/oauth/callback', [McpOAuthController::class, 'outboundCallback'])->middleware('web');
+Route::get('/admin/mcp-connections/oauth/callback', [McpOAuthController::class, 'adminOutboundCallback'])->middleware('web');
 
 // Catch-all route for executors
 Route::any('/{executor}/{method}', [ApiExecutorController::class, 'execute'])

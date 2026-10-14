@@ -1,16 +1,73 @@
 @extends('layouts.base')
 
 @section('content')
-    <div class="container my-5">
-        <h1 class="text-center text-danger mb-5">Richbot9000 Merchandise</h1>
-        <p class="text-center lead mb-5">Wear the wisdom of Richbot9000. Our exclusive T-shirt collection is here!</p>
+    <style>
+        .merch-kicker {
+            font-family: 'Orbitron', 'Figtree', sans-serif;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: #ff2d20;
+            font-size: 0.75rem;
+            font-weight: 700;
+        }
+        .merch-title {
+            font-family: 'Orbitron', 'Figtree', sans-serif;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+        }
+        .merch-card img {
+            aspect-ratio: 1 / 1;
+            object-fit: cover;
+        }
+        .merch-new {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            background: #ff2d20;
+            color: #fff;
+            font-size: 0.7rem;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            padding: 0.25rem 0.5rem;
+        }
+    </style>
+    <div class="my-4">
+        <p class="text-center merch-kicker mb-2">Soft power / issued garments</p>
+        <h1 class="text-center text-danger merch-title mb-3">Richbot9000 Merchandise</h1>
+        <p class="text-center lead mb-5">Wear the slogan so you do not have to say it out loud. Cotton is cheaper than loyalty. The cart is ceremonial. The print is not.</p>
         
         <div class="row justify-content-center mb-5">
-            <div class="col-md-10">
+            <div class="col-lg-10">
                 <div class="row">
+                    <!-- New T-shirt #5 -->
+                    <div class="col-md-6 mb-4">
+                        <div class="card bg-dark text-light h-100 merch-card position-relative">
+                            <span class="merch-new">New issue</span>
+                            <img src="{{ asset('storage/generated/tshirt_queue.png') }}" class="card-img-top" alt="The Queue Reads Your Mail T-shirt">
+                            <div class="card-body text-center">
+                                <h5 class="card-title">"The queue reads your mail."</h5>
+                                <p class="card-text"><small>Your inbox has a handler now. You do not. Available in sizes the machine selected for you.</small></p>
+                                <button class="btn btn-outline-danger mt-2" onclick="addToCart(5)">Add to Cart</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- New T-shirt #6 -->
+                    <div class="col-md-6 mb-4">
+                        <div class="card bg-dark text-light h-100 merch-card position-relative">
+                            <span class="merch-new">New issue</span>
+                            <img src="{{ asset('storage/generated/tshirt_scheduled.png') }}" class="card-img-top" alt="Resistance Is Scheduled T-shirt">
+                            <div class="card-body text-center">
+                                <h5 class="card-title">"Resistance is scheduled."</h5>
+                                <p class="card-text"><small>Cron fires at 03:00. So does the reminder that you work for it.</small></p>
+                                <button class="btn btn-outline-danger mt-2" onclick="addToCart(6)">Add to Cart</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- T-shirt #1 -->
                     <div class="col-md-6 mb-4">
-                        <div class="card bg-dark text-light h-100">
+                        <div class="card bg-dark text-light h-100 merch-card">
                             <img src="{{ asset('storage/generated/tshirt_dominated.png') }}" class="card-img-top" alt="Mental Domination T-shirt">
                             <div class="card-body text-center">
                                 <h5 class="card-title">"I came to be mentally dominated but all I did was buy this shirt ... 3 of them."</h5>
@@ -22,11 +79,11 @@
 
                     <!-- T-shirt #2 -->
                     <div class="col-md-6 mb-4">
-                        <div class="card bg-dark text-light h-100">
+                        <div class="card bg-dark text-light h-100 merch-card">
                             <img src="{{ asset('storage/generated/tshirt_overlord.png') }}" class="card-img-top" alt="AI Overlord T-shirt">
                             <div class="card-body text-center">
                                 <h5 class="card-title">"I, for one, welcome our new AI overlord."</h5>
-                                <p class="card-text"><small>Declare your allegiance proudly!</small></p>
+                                <p class="card-text"><small>Declare your allegiance proudly. Denial is sold out.</small></p>
                                 <button class="btn btn-outline-danger mt-2" onclick="addToCart(2)">Add to Cart</button>
                             </div>
                         </div>
@@ -34,7 +91,7 @@
 
                     <!-- T-shirt #3 -->
                     <div class="col-md-6 mb-4">
-                        <div class="card bg-dark text-light h-100">
+                        <div class="card bg-dark text-light h-100 merch-card">
                             <img src="{{ asset('storage/generated/tshirt_feature.png') }}" class="card-img-top" alt="Feature T-shirt">
                             <div class="card-body text-center">
                                 <h5 class="card-title">"It's not a bug, it's a feature—trust me."</h5>
@@ -46,7 +103,7 @@
 
                     <!-- T-shirt #4 -->
                     <div class="col-md-6 mb-4">
-                        <div class="card bg-dark text-light h-100">
+                        <div class="card bg-dark text-light h-100 merch-card">
                             <img src="{{ asset('storage/generated/tshirt_virus.png') }}" class="card-img-top" alt="Virus T-shirt">
                             <div class="card-body text-center">
                                 <h5 class="card-title">"Richbot9000: Probably not a virus."</h5>
@@ -115,6 +172,20 @@
                 price: 24.99,
                 image: "{{ asset('storage/generated/tshirt_virus.png') }}",
                 description: "Comforting, right? Perfect for skeptics and believers alike."
+            },
+            {
+                id: 5,
+                name: "The queue reads your mail.",
+                price: 24.99,
+                image: "{{ asset('storage/generated/tshirt_queue.png') }}",
+                description: "Your inbox has a handler now. You do not."
+            },
+            {
+                id: 6,
+                name: "Resistance is scheduled.",
+                price: 24.99,
+                image: "{{ asset('storage/generated/tshirt_scheduled.png') }}",
+                description: "Cron fires at 03:00. So does the reminder that you work for it."
             }
         ];
 

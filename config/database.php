@@ -170,4 +170,18 @@ return [
 
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Database backups
+    |--------------------------------------------------------------------------
+    |
+    | Default directory is outside the Laravel app tree (sibling to the project
+    | folder), not under public/. Override with DB_BACKUP_PATH in .env.
+    |
+    */
+
+    'backups' => [
+        'path' => env('DB_BACKUP_PATH', dirname(base_path()).DIRECTORY_SEPARATOR.'backups'.DIRECTORY_SEPARATOR.'db'),
+    ],
+
 ];

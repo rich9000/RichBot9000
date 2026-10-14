@@ -20,7 +20,7 @@ class CheckRole
         $user = $request->user();
 
         if (!$user || !$user->hasRole($role)) {
-            return response()->json(['message' => 'Unauthorized Role: '.$role,'email'=>auth()->user()], 403);
+            return response()->json(['message' => 'Unauthorized Role: '.$role], 403);
         }
 
         return $next($request);

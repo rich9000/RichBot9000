@@ -15,7 +15,7 @@ class SurveyPolicy
      */
     public function view(User $user, Survey $survey)
     {
-        return $user->id === $survey->created_by || $user->id === 1;
+        return $this->owns($user, $survey);
     }
 
     /**
@@ -23,7 +23,7 @@ class SurveyPolicy
      */
     public function update(User $user, Survey $survey)
     {
-        return $user->id === $survey->created_by || $user->id === 1;
+        return $this->owns($user, $survey);
     }
 
     /**
@@ -31,6 +31,13 @@ class SurveyPolicy
      */
     public function delete(User $user, Survey $survey)
     {
-        return $user->id === $survey->created_by || $user->id === 1;
+        return $this->owns($user, $survey);
+    }
+
+    private function owns(User $user, Survey $survey): bool
+    {
+        return $user->isAdmin()
+            || (int) $user->id === 1
+            || (int) $user->id === (int) $survey->created_by;
     }
 } 

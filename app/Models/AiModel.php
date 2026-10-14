@@ -11,6 +11,8 @@ class AiModel extends Model
     protected $fillable = [
         'type',
         'name',
+        'provider',
+        'api_model',
     ];
 
     // If you want to use timestamps (created_at, updated_at), keep this as is.

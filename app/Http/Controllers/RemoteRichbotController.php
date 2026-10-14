@@ -13,11 +13,31 @@ use App\Models\RemoteRichbot;
 use App\Models\Command;
 use App\Models\Media;
 use App\Models\Event;
+use App\Models\Assistant;
+use App\Services\AdminCaller;
+use App\Services\RemoteRichbotAccess;
+use App\Services\Tools\CatalogAccess;
 
 class RemoteRichbotController extends Controller
 {
 
 
+
+    public function index(Request $request)
+    {
+        $user = auth()->user();
+        $query = RemoteRichbot::query()->orderByDesc('last_seen');
+        if ($request->boolean('mine') || ! app(RemoteRichbotAccess::class)->isDeviceAdmin($user)) {
+            $query->where('user_id', $user->id);
+        }
+
+        $rows = $query->get();
+        foreach ($rows as $row) {
+            $row->applyHeartbeat();
+        }
+
+        return response()->json($rows);
+    }
 
     public function show($id)
     {
@@ -25,17 +45,25 @@ class RemoteRichbotController extends Controller
             'media' => function ($query) {
                 return $query->orderBy('created_at', 'desc')->limit(10);
             },
-            'events',
-            'commands',
+            'events' => function ($query) {
+                return $query->orderBy('created_at', 'desc')->limit(40);
+            },
+            'commands' => function ($query) {
+                return $query->orderBy('created_at', 'desc')->limit(20);
+            },
             'mediaTriggers.events',
+            'assistant:id,name',
         ])->findOrFail($id);
+        $this->authorizeDevice($richbot);
+
+        $richbot->applyHeartbeat();
 
         return response()->json($richbot);
     }
 
     public function sendCommand(Request $request, $id)
     {
-        $richbot = RemoteRichbot::findOrFail($id);
+        $richbot = $this->authorizeDevice(RemoteRichbot::findOrFail($id));
 
         $validated = $request->validate([
             'command' => 'required|string',
@@ -57,11 +85,11 @@ class RemoteRichbotController extends Controller
     {
         //$richbot = RemoteRichbot::findOrFail($id);
 
+        $this->authorizeDevice(RemoteRichbot::find($command->remote_richbot_id ?: $command->richbot_id));
+
         $validated = $request->validate([
-            'status' => 'required|string',
-
+            'status' => 'required|string|in:pending,sent,in_progress,completed,failed,cancelled',
         ]);
-
 
         $command->update($validated);
 
@@ -94,16 +122,47 @@ class RemoteRichbotController extends Controller
     public function registerDevice(Request $request)
     {
         $validated = $request->validate([
-            'remote_richbot_id' => 'required|unique:remote_richbots',
-            'name' => 'required|string',
-            'location' => 'nullable|string',
+            'remote_richbot_id' => 'required|string|max:64',
+            'name' => 'nullable|string|max:255',
+            'location' => 'nullable|string|max:255',
         ]);
+
+        $name = ($validated['name'] ?? '') ?: 'Browser kiosk';
+        $location = $validated['location'] ?? null;
+        $device = RemoteRichbot::where('remote_richbot_id', $validated['remote_richbot_id'])->first();
+        if ($device && ! app(RemoteRichbotAccess::class)->canClaim($request->user(), $device)) {
+            return response()->json(['message' => 'This device id belongs to another account.'], 403);
+        }
+        if (! $device && $request->user()) {
+            $device = RemoteRichbot::query()
+                ->where('user_id', $request->user()->id)
+                ->where('name', $name)
+                ->when($location, fn ($query) => $query->where('location', $location))
+                ->orderByDesc('last_seen')
+                ->first();
+        }
+
+        if ($device) {
+            $device->last_seen = now();
+            $device->status = 'online';
+            if (! $device->user_id && $request->user()) {
+                $device->user_id = $request->user()->id;
+            }
+            $device->save();
+
+            return response()->json([
+                'message' => 'Device updated',
+                'device' => $device,
+            ]);
+        }
 
         $device = RemoteRichbot::create([
             'remote_richbot_id' => $validated['remote_richbot_id'],
-            'name' => $validated['name'],
-            'location' => $validated['location'],
-            'status' => 'offline',
+            'name' => $name,
+            'location' => $validated['location'] ?? null,
+            'status' => 'online',
+            'user_id' => $request->user()?->id,
+            'last_seen' => now(),
         ]);
 
         return response()->json([
@@ -112,27 +171,72 @@ class RemoteRichbotController extends Controller
         ], 201);
     }
 
+    public function attachAssistant(Request $request, $id)
+    {
+        $richbot = $this->authorizeDevice(RemoteRichbot::findOrFail($id));
+        $validated = $request->validate([
+            'assistant_id' => 'nullable|integer|exists:assistants,id',
+        ]);
+        if (! empty($validated['assistant_id'])) {
+            $assistant = Assistant::query()->find($validated['assistant_id']);
+            if (app(AdminCaller::class)->isAdminAssistant((int) $assistant->id)
+                || ! CatalogAccess::mayUseAssistant($request->user(), $assistant)) {
+                return response()->json(['message' => 'You are not allowed to use this assistant.'], 403);
+            }
+        }
+        $richbot->assistant_id = $validated['assistant_id'] ?: null;
+        $richbot->save();
+        $richbot->load('assistant:id,name');
+
+        return response()->json($richbot);
+    }
+
+    public function updateSettings(Request $request, $id)
+    {
+        $richbot = $this->authorizeDevice(RemoteRichbot::findOrFail($id));
+        $validated = $request->validate([
+            'keyword_listen' => 'nullable|boolean',
+            'name' => 'nullable|string|max:255',
+            'location' => 'nullable|string|max:255',
+        ]);
+        $settings = is_array($richbot->settings) ? $richbot->settings : [];
+        if (array_key_exists('keyword_listen', $validated)) {
+            $settings['keyword_listen'] = (bool) $validated['keyword_listen'];
+        }
+        $richbot->settings = $settings;
+        if (! empty($validated['name'])) {
+            $richbot->name = $validated['name'];
+        }
+        if (array_key_exists('location', $validated)) {
+            $richbot->location = $validated['location'];
+        }
+        $richbot->save();
+
+        return response()->json($richbot);
+    }
+
     // Poll for commands
     public function pollCommands($remote_richbot_id)
     {
         $device = RemoteRichbot::where('remote_richbot_id', $remote_richbot_id)->first();
 
-        if (!$device) {
-
-            $device = RemoteRichbot::create([
-                'remote_richbot_id' => $remote_richbot_id,
-                'name' => 'The Richbot 9000',
-                'location' => 'Probably Your Moms House',
-                'status' => 'new',
+        if (! $device || ! $this->canUseDevice($device)) {
+            return response()->json([
+                'message' => 'Device not found',
+                'status' => 'unknown_id',
+                'commands' => [],
             ]);
-
-            //return response()->json(['message' => 'Device not found','status'=>'unknown_id','commands' =>[] ]);
-
         }
 
         $commands = Command::where('remote_richbot_id', $device->id)
             ->where('status', 'pending')
             ->get();
+
+        $device->last_seen = now();
+        if ($device->status === 'offline' || $device->status === 'new') {
+            $device->status = 'online';
+        }
+        $device->save();
 
         return response()->json(['commands' => $commands,'status'=>'success']);
     }
@@ -142,52 +246,31 @@ class RemoteRichbotController extends Controller
     {
         $device = RemoteRichbot::where('remote_richbot_id', $remote_richbot_id)->first();
 
-        if (!$device) {
+        if (! $device || ! $this->canUseDevice($device)) {
             return response()->json(['message' => 'Device not found','status'=>'fail'], 404);
         }
 
+        // Files land on the public disk, so only accept real images and audio.
+        $request->validate([
+            'image' => 'nullable|file|mimes:jpg,jpeg,png,webp|max:10240',
+            'audio' => 'nullable|file|mimes:mp3,wav,ogg,oga,webm,m4a,aac|max:20480',
+        ]);
+
         if ($request->hasFile('image')) {
-            $path = $request->file('image')->store('public/media/images');
-
-            $path = str_replace('public/', '', $path);
-
-            $image = Media::create([
-                'richbot_id' => $device->id,
+            $path = str_replace('public/', '', $request->file('image')->store('public/media/images'));
+            $device->media()->create([
                 'type' => 'image',
                 'user_id' => $request->user()->id,
                 'file_path' => $path,
             ]);
-
-            $triggers = $device->mediaTriggers()->where('type', $image->type)->get();
-            foreach ($triggers as $trigger) {
-                $triggerMet = false;
-
-
-                //todo:fix this
-
-                if ($triggerMet) {
-                   // $this->performTriggerAction($trigger, $media);
-
-                    // Log the event
-                    MediaTriggerEvent::create([
-                        'media_trigger_id' => $trigger->id,
-                        'media_id' => $media->id,
-                        'action_taken' => $trigger->action,
-                        'details' => null,
-                    ]);
-                }
-            }
-
+            // Media triggers are not evaluated yet (they were a stub that never fired).
         }
 
         if ($request->hasFile('audio')) {
-            $path = $request->file('audio')->store('public/media/audio');
-            $path = str_replace('public/', '', $path);
-
-            $audio = Media::create([
-                'richbot_id' => $device->id,
-                'user_id' => $request->user()->id,
+            $path = str_replace('public/', '', $request->file('audio')->store('public/media/audio'));
+            $device->media()->create([
                 'type' => 'audio',
+                'user_id' => $request->user()->id,
                 'file_path' => $path,
             ]);
         }
@@ -200,12 +283,12 @@ class RemoteRichbotController extends Controller
     {
         $device = RemoteRichbot::where('remote_richbot_id', $remote_richbot_id)->first();
 
-        if (!$device) {
+        if (! $device || ! $this->canUseDevice($device)) {
             return response()->json(['message' => 'Device not found'], 404);
         }
 
         $validated = $request->validate([
-            'event_type' => 'required|string',
+            'event_type' => 'required|string|max:100',
             'details' => 'nullable|array',
         ]);
 
@@ -226,6 +309,23 @@ class RemoteRichbotController extends Controller
 
 
 
+
+    private function canUseDevice(?RemoteRichbot $device): bool
+    {
+        return app(RemoteRichbotAccess::class)->canUse(auth()->user(), $device);
+    }
+
+    /**
+     * Owner or device admin only. Others get 404 so device ids do not leak.
+     */
+    private function authorizeDevice(?RemoteRichbot $device): RemoteRichbot
+    {
+        if (! $this->canUseDevice($device)) {
+            abort(404);
+        }
+
+        return $device;
+    }
 
     /**
      * Analyze the image using Ollama LLava LLM or another service.

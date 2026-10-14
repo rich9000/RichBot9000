@@ -12,24 +12,16 @@ class AudioManagerController extends Controller
 {
     public function index(Request $request)
     {
-        $query = AudioFile::query();
-        
-        // Filter by type if provided
-        if ($request->has('type')) {
-      //      $query->where('type', $request->type);
-        }
-        
-        // Filter by context if provided
-        if ($request->has('context')) {
-      //      $query->where('context', $request->context);
+        $query = AudioFile::query()->with('user:id,name')->orderByDesc('created_at');
+        if ($request->boolean('all')) {
+            if (! $request->user()?->isAdmin()) {
+                abort(403, 'Admin required');
+            }
+        } else {
+            $query->where('user_id', $request->user()->id);
         }
 
-        // Filter by user_id if not admin
-        if (!$request->user()->hasRole('admin')) {
-      //      $query->where('user_id', $request->user()->id);
-        }
-
-        $audioFiles = $query->orderBy('created_at', 'desc')->get();
+        $audioFiles = $query->get();
         
         return response()->json([
             'success' => true,
@@ -89,6 +81,8 @@ class AudioManagerController extends Controller
                 'message' => 'Unauthorized access to audio file'
             ], 403);
         }
+
+        $audioFile->load('user:id,name');
 
         return response()->json([
             'success' => true,
@@ -333,6 +327,12 @@ class AudioManagerController extends Controller
 
         try {
             $audioFile = AudioFile::findOrFail($request->audio_file_id);
+            if (! $request->user()?->isAdmin() && $audioFile->user_id !== $request->user()->id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Unauthorized access to audio file'
+                ], 403);
+            }
             $inputPath = storage_path('app/public/' . $audioFile->file_path);
             
             \Log::info('Starting audio conversion', [

@@ -18,6 +18,20 @@ class Contact extends Model
         'opt_in_at' => 'datetime',
     ];
 
+    protected $appends = ['name'];
+
+    public function getNameAttribute(): ?string
+    {
+        $fromGroup = null;
+        if ($this->relationLoaded('contactGroups')) {
+            $fromGroup = $this->contactGroups->first()?->name;
+        }
+
+        return $fromGroup
+            ?: ($this->attributes['email'] ?? null)
+            ?: ($this->attributes['phone'] ?? null);
+    }
+
     protected static function boot()
     {
         parent::boot();
@@ -47,5 +61,10 @@ class Contact extends Model
     public function surveyGroups()
     {
         return $this->contactGroups()->where('groupable_type', SurveyCampaign::class);
+    }
+
+    public function lists()
+    {
+        return $this->belongsToMany(ContactList::class, 'contact_list_members')->withTimestamps();
     }
 }

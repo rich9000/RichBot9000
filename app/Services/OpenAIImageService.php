@@ -20,22 +20,85 @@ class OpenAIImageService
         $this->baseUrl = 'https://api.openai.com/v1';
     }
 
-    private function filterOptionsByModel($model, $options) {
-        $allowed = [
-            'dall-e-2' => ['prompt', 'model', 'n', 'size', 'response_format'],
-            'dall-e-3' => ['prompt', 'model', 'n', 'size', 'quality', 'style', 'response_format'],
-            'gpt-image-1' => [
-                'prompt', 'model', 'n', 'size', 'quality', 'background', 'moderation',
-                'output_compression', 'output_format'
-            ],
+    private function isGptImageModel(string $model): bool
+    {
+        return str_starts_with($model, 'gpt-image');
+    }
+
+    private function resolveModel(?string $model): string
+    {
+        $aliases = [
+            'dall-e-2' => 'gpt-image-1',
+            'dall-e-3' => 'gpt-image-1',
         ];
+        $resolved = $aliases[$model ?? ''] ?? ($model ?: 'gpt-image-1');
+        return $resolved;
+    }
+
+    private function normalizeSize(string $model, ?string $size): string
+    {
+        if (!$this->isGptImageModel($model)) {
+            return $size ?: '1024x1024';
+        }
+        $map = [
+            '256x256' => '1024x1024',
+            '512x512' => '1024x1024',
+            '1024x1792' => '1024x1536',
+            '1792x1024' => '1536x1024',
+        ];
+        if ($size && isset($map[$size])) {
+            return $map[$size];
+        }
+        return $size ?: '1024x1024';
+    }
+
+    private function normalizeQuality(string $model, ?string $quality): ?string
+    {
+        if (!$this->isGptImageModel($model)) {
+            return $quality;
+        }
+        $map = [
+            'standard' => 'medium',
+            'hd' => 'high',
+        ];
+        if ($quality && isset($map[$quality])) {
+            return $map[$quality];
+        }
+        return $quality ?: 'auto';
+    }
+
+    private function filterOptionsByModel($model, $options) {
+        $gptImageKeys = [
+            'prompt', 'model', 'n', 'size', 'quality', 'background', 'moderation',
+            'output_compression', 'output_format', 'image', 'mask',
+        ];
+        $allowed = [
+            'dall-e-2' => ['prompt', 'model', 'n', 'size', 'response_format', 'image', 'mask'],
+            'dall-e-3' => ['prompt', 'model', 'n', 'size', 'quality', 'style', 'response_format', 'image', 'mask'],
+            'gpt-image-1' => $gptImageKeys,
+            'gpt-image-1.5' => $gptImageKeys,
+            'gpt-image-1-mini' => $gptImageKeys,
+            'gpt-image-2' => $gptImageKeys,
+        ];
+        $keys = $allowed[$model] ?? ($this->isGptImageModel($model) ? $gptImageKeys : []);
         $filtered = [];
-        foreach ($allowed[$model] ?? [] as $key) {
+        foreach ($keys as $key) {
             if (isset($options[$key])) {
                 $filtered[$key] = $options[$key];
             }
         }
         return $filtered;
+    }
+
+    private function apiErrorMessage(RequestException $e): string
+    {
+        if ($e->hasResponse()) {
+            $decoded = json_decode((string) $e->getResponse()->getBody(), true);
+            if (!empty($decoded['error']['message'])) {
+                return $decoded['error']['message'];
+            }
+        }
+        return $e->getMessage();
     }
 
     /**
@@ -47,24 +110,21 @@ class OpenAIImageService
      */
     public function generateImage(string $prompt, array $options = [])
     {
-        $model = $options['model'] ?? 'dall-e-2';
+        TokenBudget::assertCanSpend();
+        $model = $this->resolveModel($options['model'] ?? 'gpt-image-1');
         $options['prompt'] = $prompt;
+        $options['model'] = $model;
+        $options['size'] = $this->normalizeSize($model, $options['size'] ?? null);
+        $options['quality'] = $this->normalizeQuality($model, $options['quality'] ?? null);
 
-        // Set model-specific defaults if not set
         if ($model === 'dall-e-2') {
-            $options['quality'] = $options['quality'] ?? 'standard';
             $options['response_format'] = $options['response_format'] ?? 'url';
-            $options['size'] = $options['size'] ?? '1024x1024';
         } elseif ($model === 'dall-e-3') {
-            $options['quality'] = $options['quality'] ?? 'standard';
             $options['response_format'] = $options['response_format'] ?? 'url';
-            $options['size'] = $options['size'] ?? '1024x1024';
             $options['style'] = $options['style'] ?? 'vivid';
-            $options['n'] = 1; // Only n=1 supported
-        } elseif ($model === 'gpt-image-1') {
-            $options['quality'] = $options['quality'] ?? 'auto';
-            $options['size'] = $options['size'] ?? 'auto';
-            // Do not set response_format
+            $options['n'] = 1;
+        } elseif ($this->isGptImageModel($model)) {
+            unset($options['style'], $options['response_format']);
         }
 
         $payload = $this->filterOptionsByModel($model, $options);
@@ -82,10 +142,19 @@ class OpenAIImageService
                 throw new \Exception("OpenAI API returned unexpected HTTP code {$response->getStatusCode()}");
             }
 
-            return json_decode($response->getBody(), true);
+            $decoded = json_decode($response->getBody(), true);
+            UsageRecorder::recordImages(
+                $model,
+                count($decoded['data'] ?? []),
+                'OpenAIImageService::generateImage',
+                ['usage' => $decoded['usage'] ?? null]
+            );
+
+            return $decoded;
         } catch (RequestException $e) {
-            Log::error("Image generation request failed: {$e->getMessage()}");
-            throw $e;
+            $message = $this->apiErrorMessage($e);
+            Log::error("Image generation request failed: {$message}");
+            throw new \Exception($message);
         }
     }
 
@@ -99,25 +168,15 @@ class OpenAIImageService
      */
     public function editImage(string $imagePath, string $prompt, array $options = [])
     {
-        $model = $options['model'] ?? 'dall-e-2';
+        TokenBudget::assertCanSpend();
+        $model = $this->resolveModel($options['model'] ?? 'gpt-image-1');
         $options['prompt'] = $prompt;
+        $options['model'] = $model;
+        $options['size'] = $this->normalizeSize($model, $options['size'] ?? null);
+        $options['quality'] = $this->normalizeQuality($model, $options['quality'] ?? null);
         $options['image'] = fopen($imagePath, 'r');
-
-        // Set model-specific defaults if not set
-        if ($model === 'dall-e-2') {
-            $options['quality'] = $options['quality'] ?? 'standard';
-            $options['response_format'] = $options['response_format'] ?? 'url';
-            $options['size'] = $options['size'] ?? '1024x1024';
-        } elseif ($model === 'dall-e-3') {
-            $options['quality'] = $options['quality'] ?? 'standard';
-            $options['response_format'] = $options['response_format'] ?? 'url';
-            $options['size'] = $options['size'] ?? '1024x1024';
-            $options['style'] = $options['style'] ?? 'vivid';
-            $options['n'] = 1; // Only n=1 supported
-        } elseif ($model === 'gpt-image-1') {
-            $options['quality'] = $options['quality'] ?? 'auto';
-            $options['size'] = $options['size'] ?? 'auto';
-            // Do not set response_format
+        if ($this->isGptImageModel($model)) {
+            unset($options['style'], $options['response_format']);
         }
 
         $payload = $this->filterOptionsByModel($model, $options);
@@ -148,10 +207,19 @@ class OpenAIImageService
                 throw new \Exception("OpenAI API returned unexpected HTTP code {$response->getStatusCode()}");
             }
 
-            return json_decode($response->getBody(), true);
+            $decoded = json_decode($response->getBody(), true);
+            UsageRecorder::recordImages(
+                $model,
+                count($decoded['data'] ?? []),
+                'OpenAIImageService::editImage',
+                ['usage' => $decoded['usage'] ?? null]
+            );
+
+            return $decoded;
         } catch (RequestException $e) {
-            Log::error("Image edit request failed: {$e->getMessage()}");
-            throw $e;
+            $message = $this->apiErrorMessage($e);
+            Log::error("Image edit request failed: {$message}");
+            throw new \Exception($message);
         }
     }
 
@@ -164,24 +232,13 @@ class OpenAIImageService
      */
     public function createVariation(string $imagePath, array $options = [])
     {
-        $model = $options['model'] ?? 'dall-e-2';
+        TokenBudget::assertCanSpend();
+        $model = $this->resolveModel($options['model'] ?? 'gpt-image-1');
+        $options['model'] = $model;
+        $options['size'] = $this->normalizeSize($model, $options['size'] ?? null);
         $options['image'] = fopen($imagePath, 'r');
-
-        // Set model-specific defaults if not set
-        if ($model === 'dall-e-2') {
-            $options['quality'] = $options['quality'] ?? 'standard';
-            $options['response_format'] = $options['response_format'] ?? 'url';
-            $options['size'] = $options['size'] ?? '1024x1024';
-        } elseif ($model === 'dall-e-3') {
-            $options['quality'] = $options['quality'] ?? 'standard';
-            $options['response_format'] = $options['response_format'] ?? 'url';
-            $options['size'] = $options['size'] ?? '1024x1024';
-            $options['style'] = $options['style'] ?? 'vivid';
-            $options['n'] = 1; // Only n=1 supported
-        } elseif ($model === 'gpt-image-1') {
-            $options['quality'] = $options['quality'] ?? 'auto';
-            $options['size'] = $options['size'] ?? 'auto';
-            // Do not set response_format
+        if ($this->isGptImageModel($model)) {
+            unset($options['style'], $options['response_format']);
         }
 
         $payload = $this->filterOptionsByModel($model, $options);
@@ -212,10 +269,19 @@ class OpenAIImageService
                 throw new \Exception("OpenAI API returned unexpected HTTP code {$response->getStatusCode()}");
             }
 
-            return json_decode($response->getBody(), true);
+            $decoded = json_decode($response->getBody(), true);
+            UsageRecorder::recordImages(
+                $model,
+                count($decoded['data'] ?? []),
+                'OpenAIImageService::createVariation',
+                ['usage' => $decoded['usage'] ?? null]
+            );
+
+            return $decoded;
         } catch (RequestException $e) {
-            Log::error("Image variation request failed: {$e->getMessage()}");
-            throw $e;
+            $message = $this->apiErrorMessage($e);
+            Log::error("Image variation request failed: {$message}");
+            throw new \Exception($message);
         }
     }
 

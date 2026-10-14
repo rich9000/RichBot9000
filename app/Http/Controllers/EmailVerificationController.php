@@ -18,9 +18,6 @@ class EmailVerificationController extends Controller
     {
         $user = $request->user();
 
-        Log::info('requestEmailVerificationToken');
-        Log::info('user',[$user]);
-
         if (!$user) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
@@ -30,13 +27,16 @@ class EmailVerificationController extends Controller
         }
 
         // Generate a random verification token (e.g., 6 digits or a UUID)
+        $previous = (string) $user->email_verification_token;
         $token = Str::random(6);
+        $user->email_verification_token = $token;
+        $user->save();
 
-        // Store the token in the cache with user ID
-        Cache::put('email_verification_' . $user->id, $token, 60 * 60); // 1-hour expiration
-        
-        // Also store a reverse lookup for efficient token-to-user mapping
-        Cache::put('email_verification_user_' . $token, $user->id, 60 * 60); // 1-hour expiration
+        if ($previous !== '' && $previous !== $token) {
+            Cache::forget('email_verification_user_'.$previous);
+        }
+        Cache::put('email_verification_' . $user->id, $token, 60 * 60);
+        Cache::put('email_verification_user_' . $token, $user->id, 60 * 60);
 
         // Try to send the email, but don't fail if it doesn't work
         try {
@@ -52,9 +52,8 @@ class EmailVerificationController extends Controller
 
         // Always return the token for testing purposes
         return response()->json([
-            'message' => $mailStatus . ' Your verification code is: ' . $token,
-            'token' => $token,
-            'email_status' => $mailStatus
+            'message' => $mailStatus,
+            'email_status' => $mailStatus,
         ]);
     }
 
@@ -75,7 +74,7 @@ class EmailVerificationController extends Controller
         $userId = Cache::get('email_verification_user_' . $token);
 
         if (!$userId) {
-            return response()->json(['error' => 'Invalid or expired token', 'token' => $token, 'userId' => $userId], 422);
+            return response()->json(['error' => 'Invalid or expired token'], 422);
         }
 
         $user = User::find($userId);
@@ -96,9 +95,9 @@ class EmailVerificationController extends Controller
 
         // Mark the email as verified (update the user's record in the database)
         $user->email_verified_at = now();
+        $user->email_verification_token = null;
         $user->save();
 
-        // Remove both cache entries
         Cache::forget('email_verification_' . $user->id);
         Cache::forget('email_verification_user_' . $token);
 
@@ -147,9 +146,9 @@ class EmailVerificationController extends Controller
 
         // Mark the email as verified
         $user->email_verified_at = now();
+        $user->email_verification_token = null;
         $user->save();
 
-        // Remove both cache entries
         Cache::forget('email_verification_' . $user->id);
         Cache::forget('email_verification_user_' . $token);
 

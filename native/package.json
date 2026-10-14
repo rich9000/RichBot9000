@@ -1,0 +1,17 @@
+{
+    "name": "richbot-native",
+    "private": true,
+    "description": "Capacitor Android wrapper for the RichBot mobile chat at /app/mobile",
+    "scripts": {
+        "sync": "cap sync android",
+        "open": "cap open android",
+        "apk": "cd android && ./gradlew assembleDebug"
+    },
+    "dependencies": {
+        "@capacitor/android": "^7.4.3",
+        "@capacitor/core": "^7.4.3"
+    },
+    "devDependencies": {
+        "@capacitor/cli": "^7.4.3"
+    }
+}

@@ -34,12 +34,14 @@ class PhoneTreeMenu extends Model
         'websocket_fail_menu_id',
         'script_id',
         'assistant_id',
-        'pipeline_id'
+        'pipeline_id',
+        'speak_options',
     ];
 
     protected $casts = [
         'is_active' => 'boolean',
         'disconnect_on_finish' => 'boolean',
+        'speak_options' => 'boolean',
         'max_retries' => 'integer',
         'timeout_seconds' => 'integer',
         'order' => 'integer'

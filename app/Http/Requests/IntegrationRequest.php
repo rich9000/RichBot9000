@@ -11,6 +11,13 @@ class IntegrationRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation()
+    {
+        if ($this->input('server_url') === '') {
+            $this->merge(['server_url' => null]);
+        }
+    }
+
     public function rules()
     {
         return [

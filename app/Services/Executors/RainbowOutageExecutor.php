@@ -495,8 +495,8 @@ class RainbowOutageExecutor
                     ],
                     [
                         'name' => 'start_time',
-                        'type' => 'datetime',
-                        'description' => 'When the outage starts',
+                        'type' => 'string',
+                        'description' => 'When the outage starts (ISO-8601 datetime)',
                         'required' => true,
                     ],
                     [

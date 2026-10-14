@@ -1,0 +1,2 @@
+Cmnd_Alias RICHBOT_BARE_CTL = /usr/local/sbin/richbot-bare-ctl start, /usr/local/sbin/richbot-bare-ctl stop, /usr/local/sbin/richbot-bare-ctl restart, /usr/local/sbin/richbot-bare-ctl status
+www-data ALL=(root) NOPASSWD: RICHBOT_BARE_CTL

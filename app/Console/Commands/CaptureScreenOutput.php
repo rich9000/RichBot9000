@@ -19,7 +19,7 @@ class CaptureScreenOutput extends Command
         $tempFile = storage_path("logs/screen_{$session}_" . time() . '.log');
         
         // Use screen's hardcopy feature to capture output
-        $command = "screen -S {$session} -X hardcopy {$tempFile}";
+        $command = 'screen -S '.escapeshellarg($session).' -X hardcopy '.escapeshellarg($tempFile);
         exec($command);
         
         if (file_exists($tempFile)) {

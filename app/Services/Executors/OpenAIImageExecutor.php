@@ -40,12 +40,7 @@ class OpenAIImageExecutor
                 //'response_format' => $arguments['response_format'] ?? null,
             ]);
 
-            dump($options);
-
             $result = $this->imageService->generateImage($prompt, $options);
-
-            dump($result);
-           
 
             // If save_path is provided, save the image
             if (isset($arguments['save_path'])) {
@@ -53,9 +48,6 @@ class OpenAIImageExecutor
                 $data = $result['data'][0] ?? [];
 
                 if (isset($data['url'])) {
-
-
-                    dump($data['url']);
                     $savedPath = $this->imageService->saveImageFromUrl($data['url'], $path);
                 } elseif (isset($data['b64_json'])) {
                     $savedPath = $this->imageService->saveImageFromBase64($data['b64_json'], $path);
@@ -183,5 +175,21 @@ class OpenAIImageExecutor
             Log::error('[OpenAIImageExecutor] create_variation error: ' . $e->getMessage());
             return ['success' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    public function getMethodSchema()
+    {
+        return [
+            [
+                'name' => 'openai_generate_image',
+                'description' => 'Generate an image from a prompt',
+                'strict' => true,
+                'parameters' => [
+                    ['name' => 'prompt', 'type' => 'string', 'required' => true, 'description' => 'Image prompt'],
+                    ['name' => 'size', 'type' => 'string', 'required' => false, 'description' => '1024x1024, 1536x1024, or 1024x1536'],
+                    ['name' => 'model', 'type' => 'string', 'required' => false, 'description' => 'gpt-image-1 or gpt-image-1.5'],
+                ],
+            ],
+        ];
     }
 } 

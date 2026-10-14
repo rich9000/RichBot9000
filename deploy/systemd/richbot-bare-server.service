@@ -1,0 +1,28 @@
+[Unit]
+Description=RichBot BareWebsocketServer (php artisan bare:server)
+Documentation=file:///var/www/html/richbot9000.com/resources/views/webapp/information/_bare_server.blade.php
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/www/html/richbot9000.com
+ExecStart=/usr/bin/php /var/www/html/richbot9000.com/artisan bare:server
+Restart=always
+RestartSec=3
+StartLimitBurst=20
+StartLimitIntervalSec=120
+TimeoutStopSec=15
+KillMode=mixed
+KillSignal=SIGTERM
+StandardOutput=append:/var/www/html/richbot9000.com/storage/logs/bare_server.log
+StandardError=append:/var/www/html/richbot9000.com/storage/logs/bare_server.log
+SyslogIdentifier=richbot-bare-server
+LimitNOFILE=65535
+# LetsEncrypt privkey is root-only; this process must read it for WSS on :9502.
+User=root
+Group=root
+Environment=HOME=/root
+
+[Install]
+WantedBy=multi-user.target

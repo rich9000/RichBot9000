@@ -3,92 +3,115 @@
 namespace App\Http\Controllers;
 
 use App\Models\Display;
+use App\Services\DisplayService;
+use App\Services\Tools\CatalogAccess;
 use Illuminate\Http\Request;
 
 class DisplayController extends Controller
 {
-    // List all displays
-    public function index()
+    public function __construct(private DisplayService $displays)
     {
-        $displays = Display::all();
-        return response()->json($displays);
     }
 
-    // Show a specific display
-    public function show($id)
+    public function index(Request $request)
     {
-        $display = Display::where(['id'=> $id,'status'=>1])->first();
-
-        if(!$display){
-            $display = Display::where(['name'=> $id,'status'=>1])->first();
+        $this->displays->ensureTools();
+        $user = $request->user();
+        if (CatalogAccess::isCatalogAdmin($user)) {
+            try {
+                app(\App\Services\EasyModeService::class)->payload($user, 'displays');
+            } catch (\Throwable $e) {
+                // Assistant setup is best-effort; listing still works.
+            }
         }
 
-        if(!$display){
-
-            $display = new Display();
-            $display->name = $id;
-            $display->content = 'No content';
-            $display->status = 1;
-            $display->save();
-            
-        }
-
-        if(request()->wantsJson()||request()->ajax() || request()->header('Content-Type') == 'application/json'){
-
-            return response()->json($display);
-        }
-
-        return view('richbot.display',[ 'display' => $display ]);
-
-
+        return response()->json($this->displays->listForUser($user)->values());
     }
 
-    // Create a new display
-    public function store(Request $request)
+    public function show(Request $request, Display $display)
     {
-        $request->validate([
-            'name' => 'required|string',
-            'content' => 'nullable|string',
-            'status' => 'required|boolean',
+        $this->authorizeOwner($request, $display);
+
+        return response()->json($this->displays->present($display, true));
+    }
+
+    public function named(Request $request, string $name)
+    {
+        $display = $this->displays->findForUser($request->user(), $name);
+        if (! $display) {
+            abort(404, 'Display not found');
+        }
+
+        return response()->json($this->displays->present($display, true));
+    }
+
+    public function shared(Request $request, Display $display)
+    {
+        $found = $this->displays->findShared($display->id, (string) $request->query('sig', ''));
+        if (! $found) {
+            abort(404);
+        }
+
+        return response()->json($this->displays->present($found, true));
+    }
+
+    public function kiosk(Display $display, string $sig)
+    {
+        $found = $this->displays->findShared($display->id, $sig);
+        if (! $found) {
+            abort(404);
+        }
+
+        return response()->view('richbot.kiosk', [
+            'display' => $found,
+            'payload' => $this->displays->present($found, true),
+            'sig' => $sig,
         ]);
-
-        if ($request->status) {
-            // Deactivate any active display with the same name
-            Display::where('name', $request->name)->where('status', true)->update(['status' => false]);
-        }
-
-        $display = Display::create($request->all());
-
-        return response()->json(['message' => 'Display created successfully', 'display' => $display]);
     }
 
-    // Update a display
-    public function update(Request $request, $id)
+    public function legacy($id)
     {
-        $request->validate([
-            'name' => 'required|string',
-            'content' => 'nullable|string',
-            'status' => 'required|boolean',
-        ]);
+        $sig = (string) request()->query('sig', '');
+        if ($sig !== '') {
+            $display = $this->displays->findShared($id, $sig);
+            if (! $display) {
+                abort(404);
+            }
+            if ($this->wantsPayload()) {
+                return response()->json($this->displays->present($display, true));
+            }
 
-        $display = Display::findOrFail($id);
-
-        if ($request->status) {
-            // Deactivate any active display with the same name
-            Display::where('name', $request->name)->where('status', true)->update(['status' => false]);
+            return redirect()->route('display.kiosk', ['display' => $display->id, 'sig' => $sig]);
         }
 
-        $display->update($request->all());
+        $user = request()->user();
+        if ($user) {
+            $display = $this->displays->findForUser($user, $id);
+            if (! $display) {
+                abort(404);
+            }
+            if ($this->wantsPayload()) {
+                return response()->json($this->displays->present($display, true));
+            }
 
-        return response()->json(['message' => 'Display updated successfully', 'display' => $display]);
+            return redirect('/app/displays/'.$display->id);
+        }
+
+        abort(404);
     }
 
-    // Delete a display
-    public function destroy($id)
+    private function authorizeOwner(Request $request, Display $display): void
     {
-        $display = Display::findOrFail($id);
-        $display->delete();
+        if ((int) $display->user_id !== (int) $request->user()?->id && ! CatalogAccess::isCatalogAdmin($request->user())) {
+            abort(404);
+        }
+    }
 
-        return response()->json(['message' => 'Display deleted successfully']);
+    private function wantsPayload(): bool
+    {
+        return request()->wantsJson()
+            || request()->ajax()
+            || request()->header('Content-Type') === 'application/json'
+            || request()->header('Accept') === 'application/json';
     }
 }

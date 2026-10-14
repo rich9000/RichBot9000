@@ -13,8 +13,11 @@ class RoleController extends Controller
      *
      * @return \Illuminate\Http\JsonResponse
      */
-    public function index()
+    public function index(Request $request)
     {
+        if (! $request->user()?->isAdmin()) {
+            abort(403, 'Admin required.');
+        }
         $roles = Role::all();
         return response()->json($roles, 200);
     }
@@ -28,6 +31,9 @@ class RoleController extends Controller
      */
     public function updateUserRoles(Request $request, $userId)
     {
+        if (! $request->user()?->isAdmin()) {
+            abort(403, 'Admin required.');
+        }
         $user = User::findOrFail($userId);
         $roles = $request->input('roles', []);
 

@@ -4,10 +4,13 @@ namespace App\Services\Executors;
 
 use App\Models\Contact;
 use App\Models\ContactGroup;
+use App\Models\ContactList;
 use App\Models\User;
 use App\Models\Conversation;
 use App\Models\ConversationPath;
+use App\Services\ContactDirectory;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Exception;
 use Twilio\Rest\Client as TwilioClient;
@@ -71,6 +74,18 @@ class ContactExecutor
                         'type' => 'boolean',
                         'required' => false,
                         'description' => 'Whether the contact can be contacted'
+                    ],
+                    [
+                        'name' => 'group_name',
+                        'type' => 'string',
+                        'required' => false,
+                        'description' => 'Named group to put this contact in. Creates the group if needed.'
+                    ],
+                    [
+                        'name' => 'group_id',
+                        'type' => 'integer',
+                        'required' => false,
+                        'description' => 'Existing group id to put this contact in'
                     ]
                 ]
             ],
@@ -114,6 +129,18 @@ class ContactExecutor
                         'type' => 'boolean',
                         'required' => false,
                         'description' => 'Whether the contact can be contacted'
+                    ],
+                    [
+                        'name' => 'group_name',
+                        'type' => 'string',
+                        'required' => false,
+                        'description' => 'Named group to add this contact to. Creates the group if needed.'
+                    ],
+                    [
+                        'name' => 'group_id',
+                        'type' => 'integer',
+                        'required' => false,
+                        'description' => 'Existing group id to add this contact to'
                     ]
                 ]
             ],
@@ -158,7 +185,7 @@ class ContactExecutor
                         'name' => 'search_type',
                         'type' => 'string',
                         'required' => false,
-                        'description' => 'The type of search (all, name, email, phone)'
+                        'description' => 'The type of search (all, name, email, phone, group)'
                     ]
                 ]
             ],
@@ -193,6 +220,126 @@ class ContactExecutor
                         'description' => 'The ID of the conversation handling the opt-in process'
                     ]
                 ]
+            ],
+            [
+                'name' => 'contact_group_list',
+                'description' => 'List named contact groups for this user',
+                'strict' => true,
+                'parameters' => []
+            ],
+            [
+                'name' => 'contact_group_get',
+                'description' => 'Get a named contact group and its members',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'group_id',
+                        'type' => 'integer',
+                        'required' => true,
+                        'description' => 'The group id'
+                    ]
+                ]
+            ],
+            [
+                'name' => 'contact_group_create',
+                'description' => 'Create a named contact group. Optionally add contacts by id.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'name',
+                        'type' => 'string',
+                        'required' => true,
+                        'description' => 'Group name, such as VIP or Customers'
+                    ],
+                    [
+                        'name' => 'description',
+                        'type' => 'string',
+                        'required' => false,
+                        'description' => 'Optional description'
+                    ],
+                    [
+                        'name' => 'contact_ids',
+                        'type' => 'string',
+                        'required' => false,
+                        'description' => 'Comma-separated contact ids to add'
+                    ]
+                ]
+            ],
+            [
+                'name' => 'contact_group_update',
+                'description' => 'Rename a contact group',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'group_id',
+                        'type' => 'integer',
+                        'required' => true,
+                        'description' => 'The group id'
+                    ],
+                    [
+                        'name' => 'name',
+                        'type' => 'string',
+                        'required' => false,
+                        'description' => 'New group name'
+                    ],
+                    [
+                        'name' => 'description',
+                        'type' => 'string',
+                        'required' => false,
+                        'description' => 'Optional description'
+                    ]
+                ]
+            ],
+            [
+                'name' => 'contact_group_delete',
+                'description' => 'Delete a named contact group. Contacts stay in the directory.',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'group_id',
+                        'type' => 'integer',
+                        'required' => true,
+                        'description' => 'The group id'
+                    ]
+                ]
+            ],
+            [
+                'name' => 'contact_group_add_member',
+                'description' => 'Add a contact to a named group',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'group_id',
+                        'type' => 'integer',
+                        'required' => true,
+                        'description' => 'The group id'
+                    ],
+                    [
+                        'name' => 'contact_id',
+                        'type' => 'integer',
+                        'required' => true,
+                        'description' => 'The contact id'
+                    ]
+                ]
+            ],
+            [
+                'name' => 'contact_group_remove_member',
+                'description' => 'Remove a contact from a named group',
+                'strict' => true,
+                'parameters' => [
+                    [
+                        'name' => 'group_id',
+                        'type' => 'integer',
+                        'required' => true,
+                        'description' => 'The group id'
+                    ],
+                    [
+                        'name' => 'contact_id',
+                        'type' => 'integer',
+                        'required' => true,
+                        'description' => 'The contact id'
+                    ]
+                ]
             ]
         ];
     }
@@ -218,7 +365,10 @@ class ContactExecutor
                       ->where('groupable_id', $this->user->id);
             }])->get();
             
-            return ['success' => true, 'data' => $contacts];
+            return [
+                'success' => true,
+                'data' => $contacts->map(fn (Contact $contact) => ContactDirectory::present($contact, $this->user))->values(),
+            ];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -252,29 +402,51 @@ class ContactExecutor
             }
 
             // Find or create contact
-            $contact = Contact::firstOrCreate(
-                ['email' => $email],
-                [
+            $contact = null;
+            if (! empty($email)) {
+                $contact = Contact::where('email', $email)->first();
+            }
+            if (! $contact && ! empty($phone)) {
+                $contact = Contact::where('phone', $phone)->first();
+            }
+            if (! $contact) {
+                $contact = Contact::create([
                     'user_id' => $this->user->id,
-                    'phone' => $phone
-                ]
-            );
+                    'email' => $email,
+                    'phone' => $phone,
+                    'type' => $type,
+                ]);
+            } else {
+                $contact->fill(array_filter([
+                    'phone' => $phone ?: null,
+                    'email' => $email ?: null,
+                    'type' => $type,
+                ]));
+                $contact->save();
+            }
 
             // Create or update user's contact group
-            $contactGroup = ContactGroup::firstOrCreate(
+            $contactGroup = ContactGroup::updateOrCreate(
                 [
                     'contact_id' => $contact->id,
                     'groupable_type' => User::class,
                     'groupable_id' => $this->user->id
                 ],
                 [
-                    'name' => $name ?? $contact->email,
+                    'name' => $name ?? $contact->email ?? $contact->phone,
                     'type' => $type,
                     'allowed_to_contact' => $allowedToContact
                 ]
             );
 
-            return ['success' => true, 'data' => $contact->load('contactGroups')];
+            $contact->load(['contactGroups' => function ($query) {
+                $query->where('groupable_type', User::class)
+                    ->where('groupable_id', $this->user->id);
+            }]);
+
+            $this->applyGroupArgs($contact, $arguments);
+
+            return ['success' => true, 'data' => ContactDirectory::present($contact, $this->user)];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -301,6 +473,9 @@ class ContactExecutor
             }
 
             $contact = Contact::findOrFail($contactId);
+            if ($denied = $this->foreignContact($contact)) {
+                return $denied;
+            }
 
             // Create a conversation for the opt-in process
             $conversation = Conversation::create([
@@ -327,14 +502,14 @@ class ContactExecutor
             // Initialize Twilio client
             $sid = env('TWILIO_SID');
             $token = env('TWILIO_TOKEN');
-            $twilioNumber = env('TWILIO_FROM');
+            $twilioNumber = \App\Models\PhoneNumber::twilioCallerId();
             $client = new TwilioClient($sid, $token);
 
             // Make the call
             $call = $client->calls->create(
                 $targetNumber,
                 $twilioNumber,
-                ["url" => "'.config('app.url')."/api/conversation-path-call/continue/{$conversation->id}"]
+                ["url" => config('app.url')."/api/conversation-path-call/continue/{$conversation->id}"]
             );
 
             // Update conversation with Twilio call details
@@ -418,6 +593,9 @@ class ContactExecutor
             }
 
             $contact = Contact::findOrFail($contactId);
+            if ($denied = $this->foreignContact($contact)) {
+                return $denied;
+            }
 
             // Update contact's opt-in status
             $contact->update([
@@ -476,6 +654,9 @@ class ContactExecutor
             }
 
             $contact = Contact::findOrFail($contactId);
+            if ($denied = $this->foreignContact($contact)) {
+                return $denied;
+            }
 
             // Update contact details
             $contact->update([
@@ -498,10 +679,12 @@ class ContactExecutor
                 ]);
             }
 
+            $this->applyGroupArgs($contact, $arguments);
+
             return [
                 'success' => true,
                 'message' => 'Contact updated successfully',
-                'data' => $contact->load('contactGroups')
+                'data' => ContactDirectory::present($contact, $this->user),
             ];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
@@ -528,6 +711,9 @@ class ContactExecutor
             }
 
             $contact = Contact::findOrFail($contactId);
+            if ($denied = $this->foreignContact($contact)) {
+                return $denied;
+            }
 
             // Instead of deleting, update the contact group type
             $contactGroup = ContactGroup::where('contact_id', $contact->id)
@@ -574,10 +760,13 @@ class ContactExecutor
                 $query->where('groupable_type', User::class)
                       ->where('groupable_id', $this->user->id);
             }])->findOrFail($contactId);
+            if ($denied = $this->foreignContact($contact)) {
+                return $denied;
+            }
 
             return [
                 'success' => true,
-                'data' => $contact
+                'data' => ContactDirectory::present($contact, $this->user),
             ];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
@@ -623,12 +812,19 @@ class ContactExecutor
                 case 'phone':
                     $query->where('phone', 'like', "%{$searchTerm}%");
                     break;
+                case 'group':
+                    $query->whereHas('lists', function ($q) use ($searchTerm) {
+                        $q->where('contact_lists.user_id', $this->user->id)
+                            ->where('contact_lists.name', 'like', "%{$searchTerm}%");
+                    });
+                    break;
                 default:
                     $query->where(function($q) use ($searchTerm) {
                         $q->where('email', 'like', "%{$searchTerm}%")
                           ->orWhere('phone', 'like', "%{$searchTerm}%")
-                          ->orWhereHas('contactGroups', function($q) use ($searchTerm) {
-                              $q->where('name', 'like', "%{$searchTerm}%");
+                          ->orWhereHas('lists', function ($q) use ($searchTerm) {
+                              $q->where('contact_lists.user_id', $this->user->id)
+                                  ->where('contact_lists.name', 'like', "%{$searchTerm}%");
                           });
                     });
             }
@@ -640,10 +836,150 @@ class ContactExecutor
 
             return [
                 'success' => true,
-                'data' => $contacts
+                'data' => $contacts->map(fn (Contact $contact) => ContactDirectory::present($contact, $this->user))->values(),
             ];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    public function contact_group_list($arguments)
+    {
+        if (! $this->user) {
+            return ['success' => false, 'error' => 'User is required'];
+        }
+        $rows = ContactDirectory::ownedLists($this->user)
+            ->map(fn (ContactList $row) => ContactDirectory::presentList($row));
+
+        return ['success' => true, 'data' => $rows->values()];
+    }
+
+    public function contact_group_get($arguments)
+    {
+        $row = ContactDirectory::findOwned($this->user, $arguments['group_id'] ?? null);
+        if (! $row) {
+            return ['success' => false, 'error' => 'Group not found'];
+        }
+
+        return ['success' => true, 'data' => ContactDirectory::presentList($row, true)];
+    }
+
+    public function contact_group_create($arguments)
+    {
+        if (! $this->user) {
+            return ['success' => false, 'error' => 'User is required'];
+        }
+        $name = trim((string) ($arguments['name'] ?? ''));
+        if ($name === '') {
+            return ['success' => false, 'error' => 'Name is required'];
+        }
+        $exists = ContactList::query()
+            ->where('user_id', $this->user->id)
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower($name)])
+            ->exists();
+        if ($exists) {
+            return ['success' => false, 'error' => 'A group with that name already exists'];
+        }
+        try {
+            $row = ContactList::create([
+                'user_id' => $this->user->id,
+                'name' => $name,
+                'description' => $arguments['description'] ?? null,
+            ]);
+            $ids = ContactDirectory::parseIds($arguments['contact_ids'] ?? []);
+            if ($ids) {
+                $row->contacts()->sync($ids);
+            }
+
+            return ['success' => true, 'data' => ContactDirectory::presentList($row->fresh(), true)];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    public function contact_group_update($arguments)
+    {
+        $row = ContactDirectory::findOwned($this->user, $arguments['group_id'] ?? null);
+        if (! $row) {
+            return ['success' => false, 'error' => 'Group not found'];
+        }
+        $name = array_key_exists('name', $arguments) ? trim((string) $arguments['name']) : $row->name;
+        if ($name === '') {
+            return ['success' => false, 'error' => 'Name is required'];
+        }
+        $clash = ContactList::query()
+            ->where('user_id', $this->user->id)
+            ->where('id', '!=', $row->id)
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower($name)])
+            ->exists();
+        if ($clash) {
+            return ['success' => false, 'error' => 'A group with that name already exists'];
+        }
+        $row->update([
+            'name' => $name,
+            'description' => $arguments['description'] ?? $row->description,
+        ]);
+
+        return ['success' => true, 'data' => ContactDirectory::presentList($row->fresh(), true)];
+    }
+
+    public function contact_group_delete($arguments)
+    {
+        $row = ContactDirectory::findOwned($this->user, $arguments['group_id'] ?? null);
+        if (! $row) {
+            return ['success' => false, 'error' => 'Group not found'];
+        }
+        $row->delete();
+
+        return ['success' => true, 'message' => 'Group deleted'];
+    }
+
+    public function contact_group_add_member($arguments)
+    {
+        $row = ContactDirectory::findOwned($this->user, $arguments['group_id'] ?? null);
+        if (! $row) {
+            return ['success' => false, 'error' => 'Group not found'];
+        }
+        $contact = Contact::query()->find($arguments['contact_id'] ?? null);
+        if (! $contact) {
+            return ['success' => false, 'error' => 'Contact not found'];
+        }
+        $row->contacts()->syncWithoutDetaching([$contact->id]);
+
+        return ['success' => true, 'data' => ContactDirectory::presentList($row->fresh(), true)];
+    }
+
+    public function contact_group_remove_member($arguments)
+    {
+        $row = ContactDirectory::findOwned($this->user, $arguments['group_id'] ?? null);
+        if (! $row) {
+            return ['success' => false, 'error' => 'Group not found'];
+        }
+        $contactId = (int) ($arguments['contact_id'] ?? 0);
+        $row->contacts()->detach($contactId);
+
+        return ['success' => true, 'data' => ContactDirectory::presentList($row->fresh(), true)];
+    }
+
+    private function applyGroupArgs(Contact $contact, array $arguments): void
+    {
+        if (! empty($arguments['group_name'])) {
+            ContactDirectory::attachNamed($contact, $this->user, $arguments['group_name']);
+        }
+        foreach (ContactDirectory::parseIds($arguments['group_ids'] ?? $arguments['group_id'] ?? []) as $id) {
+            $list = ContactDirectory::findOwned($this->user, $id);
+            if ($list) {
+                $list->contacts()->syncWithoutDetaching([$contact->id]);
+            }
+        }
+    }
+
+    private function foreignContact(Contact $contact): ?array
+    {
+        if ($this->user && Gate::forUser($this->user)->allows('view', $contact)) {
+            return null;
+        }
+
+        return ['success' => false, 'error' => 'You cannot open this contact.'];
     }
 } 

@@ -18,10 +18,11 @@ class ApiExecutorController extends Controller
         // Step 1: Authenticate the user via Sanctum
         $user = $request->user();
 
-        Log::info('This is the Executor!');
-        Log::info(json_encode($request->all()));
-        Log::info($executor);
-        Log::info($method);
+        Log::info('Executor request', [
+            'executor' => $executor,
+            'method' => $method,
+            'user_id' => $user?->id,
+        ]);
 
         if (!$user) {
             return response()->json(['error' => 'Unauthorized'], 401);

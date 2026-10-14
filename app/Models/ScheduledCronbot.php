@@ -107,6 +107,20 @@ class ScheduledCronbot extends Model
         return $this->belongsTo(Tool::class, 'pause_tool_id');
     }
 
+    public function runs()
+    {
+        return Conversation::query()
+            ->where('user_id', $this->user_id)
+            ->where('type', 'cronbot')
+            ->where(function ($query) {
+                $query->where('path_state->cronbot_id', $this->id);
+                if ($this->name) {
+                    $query->orWhere('title', $this->name);
+                }
+            })
+            ->orderByDesc('created_at');
+    }
+
     /**
      * Check if the task is due to run based on its schedule and `next_run_at`.
      *
@@ -138,5 +152,30 @@ class ScheduledCronbot extends Model
         $cron = \Cron\CronExpression::factory($this->schedule);
         $this->next_run_at = $cron->getNextRunDate()->format('Y-m-d H:i:s');
         $this->save();
+    }
+
+    /**
+     * If a repeating cron expression is in the past, move next_run_at to the next future slot.
+     */
+    public function catchUpNextRun(): bool
+    {
+        if (!$this->is_repeating || !$this->schedule) {
+            return false;
+        }
+
+        try {
+            $cron = \Cron\CronExpression::factory($this->schedule);
+            $next = $cron->getNextRunDate();
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        if (!$this->next_run_at || $this->next_run_at->isPast()) {
+            $this->next_run_at = $next;
+            $this->save();
+            return true;
+        }
+
+        return false;
     }
 }

@@ -1,0 +1,17 @@
+{
+    "appId": "com.richbot9000.app",
+    "appName": "RichBot",
+    "webDir": "www",
+    "server": {
+        "url": "https://richbot9000.com/app/mobile",
+        "cleartext": false,
+        "androidScheme": "https",
+        "allowNavigation": [
+            "richbot9000.com",
+            "www.richbot9000.com"
+        ]
+    },
+    "android": {
+        "webContentsDebuggingEnabled": true
+    }
+}

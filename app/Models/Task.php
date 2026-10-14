@@ -3,10 +3,13 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Task extends Model
 {
-    protected $fillable = ['title', 'description', 'user_id', 'project_id', 'order'];
+    use SoftDeletes;
+
+    protected $fillable = ['title', 'description', 'user_id', 'project_id', 'order', 'status'];
 
     // Relationships
     public function creator()

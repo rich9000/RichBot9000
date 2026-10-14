@@ -11,12 +11,13 @@ use App\Models\Conversation;
 use App\Models\Pipeline;
 use App\Models\Stage;
 use App\Models\Assistant;
-use App\Services\ToolExecutor;
-use App\Services\CodingExecutor;
-use App\Services\Executors\SurveyExecutor;
+use App\Services\Tools\ToolDispatcher;
 use App\Models\User;
 use Illuminate\Support\Facades\Storage;
 use App\Services\Executors\RainbowExecutor;
+use App\Services\TokenBudget;
+use App\Services\UsageContext;
+use App\Services\UsageRecorder;
 
 class BareWebsocketPipelineRelay extends Command
 {
@@ -149,6 +150,13 @@ class BareWebsocketPipelineRelay extends Command
                 ];
 
                 Log::info("[PIPELINE RELAY] Connecting to OpenAI WebSocket");
+
+                if (! TokenBudget::allowSpend($this->userId ? (int) $this->userId : ($this->conversation?->user_id ? (int) $this->conversation->user_id : null))) {
+                    Log::warning('[PIPELINE RELAY] Token budget depleted, skipping OpenAI', [
+                        'room' => $this->room,
+                    ]);
+                    return;
+                }
 
                 $connector($openaiUrl, [], $openaiHeaders)
                     ->then(function($openaiConn) use ($loop, $initialConfig) {
@@ -412,6 +420,20 @@ class BareWebsocketPipelineRelay extends Command
                         $this->forwardToBare($message, 'text');
                     }
                     break;
+
+                case 'response.done':
+                    UsageContext::using(
+                        $this->conversation?->user_id ? (int) $this->conversation->user_id : null,
+                        $this->conversation?->id,
+                        function () use ($message) {
+                            UsageRecorder::recordRealtime(
+                                $message['response']['usage'] ?? null,
+                                'gpt-4o-mini-realtime-preview',
+                                'BareWebsocketPipelineRelay::response.done'
+                            );
+                        }
+                    );
+                    break;
             }
 
             // Store assistant message in conversation
@@ -439,20 +461,19 @@ class BareWebsocketPipelineRelay extends Command
                 'call_id' => $callId
             ]);
 
-            // Tool executors
-            $executors = [
-                new ToolExecutor($this->user),
-                new CodingExecutor($this->user),
-                new SurveyExecutor($this->user),
-                new RainbowExecutor($this->user)
-            ];
-
             $data = null;
-            foreach ($executors as $executor) {
-                if (method_exists($executor, $method_name)) {
-                    $data = call_user_func([$executor, $method_name], $method_args);
-                    break;
-                }
+            try {
+                $assistant = $this->currentAssistant ?? $this->conversation?->assistant;
+                $data = app(ToolDispatcher::class)->execute(
+                    $method_name,
+                    $this->user,
+                    $method_args ?? [],
+                    $assistant,
+                    $this->conversation,
+                    $this
+                );
+            } catch (\Exception $e) {
+                $data = ['error' => $e->getMessage()];
             }
 
             // Check for stage success tool

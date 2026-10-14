@@ -1,0 +1,39 @@
+#!/bin/bash
+# Narrow wrapper so www-data can start/stop the unit without a full systemctl sudo.
+set -euo pipefail
+
+UNIT="richbot-bare-server.service"
+
+usage() {
+    echo "usage: $0 {start|stop|restart|status}" >&2
+    exit 2
+}
+
+cmd="${1:-}"
+case "$cmd" in
+    start)
+        systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
+        systemctl start "$UNIT"
+        ;;
+    stop)
+        systemctl stop "$UNIT"
+        ;;
+    restart)
+        systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
+        systemctl restart "$UNIT"
+        ;;
+    status)
+        echo "active=$(systemctl is-active "$UNIT" 2>/dev/null || true)"
+        echo "enabled=$(systemctl is-enabled "$UNIT" 2>/dev/null || echo unknown)"
+        systemctl show "$UNIT" --no-pager \
+            -p ActiveState \
+            -p SubState \
+            -p MainPID \
+            -p NRestarts \
+            -p Result \
+            -p ExecMainStartTimestamp
+        ;;
+    *)
+        usage
+        ;;
+esac

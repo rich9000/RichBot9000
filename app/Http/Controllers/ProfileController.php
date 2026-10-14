@@ -58,6 +58,57 @@ class ProfileController extends Controller
         return response()->json(['message' => 'Password updated successfully.']);
     }
 
+    public function updateProfile(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'phone_number' => ['nullable', 'string', 'max:20'],
+        ]);
+
+        $user = $request->user();
+        $user->name = $validated['name'];
+        if (array_key_exists('phone_number', $validated)) {
+            $phone = preg_replace('/\D+/', '', (string) $validated['phone_number']);
+            if ($phone !== preg_replace('/\D+/', '', (string) $user->phone_number)) {
+                $user->phone_verified_at = null;
+            }
+            $user->phone_number = $phone !== '' ? $phone : $validated['phone_number'];
+        }
+        $user->save();
+        $user->load('roles');
+
+        return response()->json(['message' => 'Profile updated.', 'user' => $user]);
+    }
+
+    public function updateNotificationPreferences(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'email_notifications' => ['required'],
+            'sms_notifications' => ['required'],
+        ]);
+
+        $user = $request->user();
+        $email = filter_var($validated['email_notifications'], FILTER_VALIDATE_BOOLEAN);
+        $sms = filter_var($validated['sms_notifications'], FILTER_VALIDATE_BOOLEAN);
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn($user->getTable(), 'email_notifications')) {
+            $user->email_notifications = $email ? 'enabled' : 'disabled';
+            $user->sms_notifications = $sms ? 'enabled' : 'disabled';
+            $user->save();
+        } else {
+            cache()->put('notify_prefs_'.$user->id, [
+                'email_notifications' => $email ? 'enabled' : 'disabled',
+                'sms_notifications' => $sms ? 'enabled' : 'disabled',
+            ], now()->addYears(5));
+        }
+
+        return response()->json([
+            'message' => 'Notification preferences updated successfully!',
+            'email_notifications' => $email ? 'enabled' : 'disabled',
+            'sms_notifications' => $sms ? 'enabled' : 'disabled',
+        ]);
+    }
+
 
 
     /**

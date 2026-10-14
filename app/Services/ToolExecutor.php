@@ -15,22 +15,45 @@ use App\Models\User;
 use App\Models\Task;
 use App\Models\Project;
 use App\Models\Appointment;
-use App\Models\Display;
 use Illuminate\Support\Facades\Log;
-use App\Services\DisplayService;
 
 
 class ToolExecutor
 {
-    public int $auth_user_id = 2;
+    public int $auth_user_id = 0;
     private $disk = false;
     private $user;
     public $name = 'ToolExecutor';
     public function __construct($user = null)
     {
-        $this->auth_user_id = 2;
         $this->disk = Storage::disk('richbot_sandbox');
-        $this->user = $user;
+        $this->resolveUser($user);
+    }
+
+    private function resolveUser($user = null): void
+    {
+        if ($user instanceof User) {
+            $this->user = $user;
+            $this->auth_user_id = (int) $user->id;
+            return;
+        }
+
+        if (is_numeric($user) && (int) $user > 0) {
+            $this->auth_user_id = (int) $user;
+            $this->user = User::find($this->auth_user_id);
+            return;
+        }
+
+        $authUser = auth()->user();
+        if ($authUser instanceof User) {
+            $this->user = $authUser;
+            $this->auth_user_id = (int) $authUser->id;
+            return;
+        }
+
+        $this->user = null;
+        $this->auth_user_id = 0;
+        Log::warning('ToolExecutor has no authenticated user; tools that write as a user will fail.');
     }
 
 
@@ -119,107 +142,6 @@ class ToolExecutor
         }
     }
 
-    /**
-     * Update display with new HTML content.
-     *
-     * @param array $arguments
-     * @return array
-     */
-    public function update_display($arguments)
-    {
-
-        Log::info("[TOOL] Update display", [
-            'arguments' => $arguments
-        ]);
-
-        try {
-                  
-            if (!isset($arguments['display_name'])) {
-                throw new \Exception("Display name is required");
-            }
-
-            $displayName = $arguments['display_name'];
-            $htmlContent = $arguments['html_content'] ?? null;
-            $audioUrl = $arguments['audio_url'] ?? null;
-
-            //UPDATE DISPLAT where name = $displayName and make status = 0
-            Display::where('name', $displayName)->update(['status' => 0]);
-
-            //CREATE NEW DISPLAY
-            $display = new Display();
-            $display->name = $displayName;
-            $display->content = $htmlContent;
-            $display->audio_url = $audioUrl;
-            $display->status = 1;
-            $display->save();
-
-            return [
-                'success' => true,
-                'display' => [
-                    'name' => $display->name,
-                    'content' => $display->content,
-                    'audio_url' => $display->audio_url,
-                    'status' => $display->status
-                ]
-            ];
-
-        } catch (\Exception $e) {
-            Log::error("Error in update_display tool", [
-                'arguments' => $arguments,
-                'error' => $e->getMessage()
-            ]);
-            return [
-                'success' => false,
-                'error' => $e->getMessage()
-            ];
-        }
-    }
-
-    public function get_display($arguments)
-    {
-        try {
-           
-            
-            if (!isset($arguments['display_name'])) {
-                throw new \Exception("Display name is required");
-            }
-
-            $display = Display::where(['name'=> $arguments['display_name'],'status'=>1])->first();
-
-            if(!$display){
-                $display = new Display();
-                $display->name = $arguments['display_name'];
-                $display->content = 'No content';
-                $display->status = 1;
-                $display->save();
-            }
-
-            if (!$display) {
-                throw new \Exception("Display not found");
-            }
-
-            return [
-                'success' => true,
-                'display' => [
-                    'name' => $display->name,
-                    'content' => $display->content,
-                    'audio_url' => $display->audio_url,
-                    'status' => $display->status
-                ]
-            ];
-
-        } catch (\Exception $e) {
-            Log::error("Error in get_display tool", [
-                'arguments' => $arguments,
-                'error' => $e->getMessage()
-            ]);
-            return [
-                'success' => false,
-                'error' => $e->getMessage()
-            ];
-        }
-    }
-
     // List all users
     public function list_users()
     {
@@ -269,10 +191,61 @@ class ToolExecutor
         return ['success' => false, 'error' => 'User not found'];
     }
 
+    public function create_user($arguments)
+    {
+        $data = $arguments['user_data'] ?? $arguments;
+        if (is_string($data)) {
+            $decoded = json_decode($data, true);
+            if (is_array($decoded)) {
+                $data = $decoded;
+            }
+        }
+
+        return $this->add_user(is_array($data) ? $data : $arguments);
+    }
+
+    public function update_user($arguments)
+    {
+        $id = $arguments['user_id'] ?? $arguments['id'] ?? null;
+        $data = $arguments['user_data'] ?? [];
+        if (is_string($data)) {
+            $decoded = json_decode($data, true);
+            $data = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($data)) {
+            $data = [];
+        }
+
+        if (!$id) {
+            return ['success' => false, 'error' => 'Missing required parameter: user_id'];
+        }
+
+        $user = User::find($id);
+        if (!$user) {
+            return ['success' => false, 'error' => 'User not found'];
+        }
+
+        $allowed = ['name', 'email', 'password'];
+        foreach ($allowed as $field) {
+            if (array_key_exists($field, $data)) {
+                $user->$field = $field === 'password' ? bcrypt($data[$field]) : $data[$field];
+            } elseif (array_key_exists($field, $arguments) && !isset($arguments['user_data'])) {
+                $user->$field = $field === 'password' ? bcrypt($arguments[$field]) : $arguments[$field];
+            }
+        }
+
+        try {
+            $user->save();
+            return ['success' => true, 'data' => $user];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => 'Failed to update user: ' . $e->getMessage()];
+        }
+    }
+
     // Delete a user by ID
     public function delete_user($arguments)
     {
-        $id = $arguments['id'] ?? null;
+        $id = $arguments['user_id'] ?? $arguments['id'] ?? null;
 
         if (!$id) {
             return ['success' => false, 'error' => 'Missing required parameter: id'];
@@ -470,47 +443,24 @@ class ToolExecutor
         }
     }
 
-    // Send an SMS to a specified number
+    // Send an outgoing SMS to a specified number
     public function send_sms($arguments)
     {
-
-        $user = request()->user();
-
-
-
-
-
-
-        $to = $arguments['to'] ?? null;
-        $body = $arguments['body'] ?? null;
-
-
-        $body = "From: $user->name $user->email\n$body";
-
+        $to = $arguments['to'] ?? $arguments['phone'] ?? null;
+        $body = $arguments['body'] ?? $arguments['message'] ?? null;
 
         if (!$to || !$body) {
             return ['success' => false, 'error' => 'Missing required parameters: to, body'];
         }
 
-        $sid = env('TWILIO_SID');
-        $token = env('TWILIO_TOKEN');
-        $twilioNumber = env('TWILIO_FROM');
-
-        $client = new Client($sid, $token);
-
-        try {
-            $message = $client->messages->create(
-                $to,
-                [
-                    'from' => $twilioNumber,
-                    'body' => $body,
-                ]
-            );
-
-            return ['success' => true, 'message' => 'SMS sent successfully'];
-        } catch (Exception $e) {
-            return ['success' => false, 'error' => 'Failed to send SMS: ' . $e->getMessage()];
+        $user = $this->user instanceof User ? $this->user : (auth()->user() ?: request()->user());
+        if ($user) {
+            $body = "From: {$user->name} {$user->email}\n{$body}";
+        } else {
+            $body = "From: RichBot\n{$body}";
         }
+
+        return \App\Services\Twilio::sendSms($to, $body);
     }
 
     public function email_rich($arguments)
@@ -521,17 +471,11 @@ class ToolExecutor
 
         $body = $arguments['body'] ?? null;
 
-        $user = request()->user();
-        
-        $user = request()->user();
-        if($user){
-
-            $body = "From: $user->name $user->email\n$body";
-
-        } else{
-
-            $body = "From: Richbot9000 (cronbot)\n$body";
-
+        $user = $this->user instanceof User ? $this->user : (auth()->user() ?: request()->user());
+        if ($user) {
+            $body = "From: {$user->name} {$user->email}\n{$body}";
+        } else {
+            $body = "From: Richbot9000 (cronbot)\n{$body}";
         }
         
         
@@ -566,37 +510,14 @@ class ToolExecutor
             return ['success' => false, 'error' => 'Missing required parameters: to, body'];
         }
 
-        $user = request()->user();
-        if($user){
-
-            $body = "From: $user->name $user->email\n$body";
-
-        } else{
-
-            $body = "From: RichBot (cronbot)\n$body";
-
+        $user = $this->user instanceof User ? $this->user : (auth()->user() ?: request()->user());
+        if ($user) {
+            $body = "From: {$user->name} {$user->email}\n{$body}";
+        } else {
+            $body = "From: RichBot (cronbot)\n{$body}";
         }
 
-
-        $sid = env('TWILIO_SID');
-        $token = env('TWILIO_TOKEN');
-        $twilioNumber = env('TWILIO_FROM');
-
-        $client = new Client($sid, $token);
-
-        try {
-            $message = $client->messages->create(
-                $to,
-                [
-                    'from' => $twilioNumber,
-                    'body' => $body,
-                ]
-            );
-
-            return ['success' => true, 'message' => 'SMS sent successfully'];
-        } catch (Exception $e) {
-            return ['success' => false, 'error' => 'Failed to send SMS: ' . $e->getMessage()];
-        }
+        return \App\Services\Twilio::sendSms($to, $body);
     }
 
     // Create a new task
@@ -606,9 +527,13 @@ class ToolExecutor
         $description = $arguments['description'] ?? null;
         $project_id = $arguments['project_id'] ?? null;
         $order = $arguments['order'] ?? null;
+        $assignedUserId = $arguments['assigned_user_id'] ?? null;
 
         if (!$title) {
             return ['success' => false, 'error' => 'Missing required parameter: title'];
+        }
+        if ($this->auth_user_id < 1) {
+            return ['success' => false, 'error' => 'No authenticated user for create_task'];
         }
 
         try {
@@ -618,9 +543,13 @@ class ToolExecutor
                 'user_id' => $this->auth_user_id,
                 'project_id' => $project_id,
                 'order' => $order,
+                'status' => 'open',
             ]);
+            if ($assignedUserId) {
+                $task->users()->syncWithoutDetaching([(int) $assignedUserId]);
+            }
 
-            return ['success' => true, 'data' => $task];
+            return ['success' => true, 'data' => $task->load('users')];
         } catch (Exception $e) {
             return ['success' => false, 'error' => 'Failed to create task: ' . $e->getMessage()];
         }
@@ -629,10 +558,19 @@ class ToolExecutor
     // Update an existing task
     public function update_task($arguments)
     {
+        $arguments = $this->unwrapTaskArguments($arguments);
         $task_id = $arguments['task_id'] ?? null;
 
         if (!$task_id) {
             return ['success' => false, 'error' => 'Missing required parameter: task_id'];
+        }
+
+        if (array_key_exists('project_id', $arguments) && $arguments['project_id'] === null) {
+            return ['success' => false, 'error' => 'project_id cannot be null'];
+        }
+
+        if (array_key_exists('assigned_user_id', $arguments) && $arguments['assigned_user_id'] === null) {
+            return ['success' => false, 'error' => 'assignee cannot be null'];
         }
 
         $task = Task::find($task_id);
@@ -640,20 +578,79 @@ class ToolExecutor
             return ['success' => false, 'error' => 'Task not found'];
         }
 
-        $fields = ['title', 'description', 'project_id', 'order'];
+        $fields = ['title', 'description', 'project_id', 'order', 'status'];
+        $changed = false;
 
         foreach ($fields as $field) {
-            if (isset($arguments[$field])) {
+            if (array_key_exists($field, $arguments) && $arguments[$field] !== null) {
                 $task->$field = $arguments[$field];
+                $changed = true;
             }
         }
+
+        if (array_key_exists('assigned_user_id', $arguments) && $arguments['assigned_user_id'] !== null) {
+            $task->users()->syncWithoutDetaching([(int) $arguments['assigned_user_id']]);
+            $changed = true;
+        }
+
+        if (! $changed && ! $task->isDirty()) {
+            return ['success' => false, 'error' => 'Nothing was changed'];
+        }
+
+        try {
+            $task->save();
+            return ['success' => true, 'data' => $task->load('users')];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => 'Failed to update task: ' . $e->getMessage()];
+        }
+    }
+
+    // Add text to the end of a task description without replacing it
+    public function append_note($arguments)
+    {
+        $arguments = $this->unwrapTaskArguments($arguments);
+        $task_id = $arguments['task_id'] ?? null;
+        $note = $arguments['note'] ?? $arguments['body'] ?? null;
+
+        if (!$task_id) {
+            return ['success' => false, 'error' => 'Missing required parameter: task_id'];
+        }
+        if ($note === null || trim((string) $note) === '') {
+            return ['success' => false, 'error' => 'Missing required parameter: note'];
+        }
+
+        $task = Task::find($task_id);
+        if (!$task) {
+            return ['success' => false, 'error' => 'Task not found'];
+        }
+
+        $existing = rtrim((string) ($task->description ?? ''));
+        $task->description = ($existing === '' ? '' : $existing."\n\n").trim((string) $note);
 
         try {
             $task->save();
             return ['success' => true, 'data' => $task];
         } catch (Exception $e) {
-            return ['success' => false, 'error' => 'Failed to update task: ' . $e->getMessage()];
+            return ['success' => false, 'error' => 'Failed to append note: ' . $e->getMessage()];
         }
+    }
+
+    // Return one task, including its description
+    public function get_task($arguments)
+    {
+        $arguments = $this->unwrapTaskArguments($arguments);
+        $task_id = $arguments['task_id'] ?? null;
+
+        if (!$task_id) {
+            return ['success' => false, 'error' => 'The task_id field is required.'];
+        }
+
+        $task = Task::with('users')->find($task_id);
+        if (!$task) {
+            return ['success' => false, 'error' => 'Task not found'];
+        }
+
+        return ['success' => true, 'data' => $task];
     }
 
     // Delete a task
@@ -681,28 +678,99 @@ class ToolExecutor
     // List tasks with optional filters
     public function list_tasks($arguments)
     {
+        $arguments = $this->unwrapTaskArguments(is_array($arguments) ? $arguments : []);
         $query = Task::query();
 
-        if (isset($arguments['project_id'])) {
+        if ($this->truthy($arguments['include_deleted'] ?? false)) {
+            $query->withTrashed();
+        }
+
+        if (isset($arguments['project_id']) && $arguments['project_id'] !== '' && $arguments['project_id'] !== null) {
             $query->where('project_id', $arguments['project_id']);
         }
 
-        if (isset($arguments['assigned_user_id'])) {
+        if (isset($arguments['assigned_user_id']) && $arguments['assigned_user_id'] !== '' && $arguments['assigned_user_id'] !== null) {
             $query->whereHas('users', function ($q) use ($arguments) {
                 $q->where('users.id', $arguments['assigned_user_id']);
             });
         }
 
-        if (isset($arguments['creator_user_id'])) {
+        if (isset($arguments['user_id']) && $arguments['user_id'] !== '' && $arguments['user_id'] !== null) {
+            $query->where('user_id', $arguments['user_id']);
+        }
+
+        if (isset($arguments['creator_user_id']) && $arguments['creator_user_id'] !== '' && $arguments['creator_user_id'] !== null) {
             $query->where('user_id', $arguments['creator_user_id']);
         }
 
+        if (isset($arguments['status']) && $arguments['status'] !== '') {
+            $query->where('status', $arguments['status']);
+        }
+
+        if (isset($arguments['q']) && trim((string) $arguments['q']) !== '') {
+            $term = '%'.addcslashes(trim((string) $arguments['q']), '%_\\').'%';
+            $query->where(function ($q) use ($term) {
+                $q->where('title', 'like', $term)->orWhere('description', 'like', $term);
+            });
+        }
+
         try {
-            $tasks = $query->get();
-            return ['success' => true, 'data' => $tasks];
+            $total = (clone $query)->count();
+            $offset = isset($arguments['offset']) ? max(0, (int) $arguments['offset']) : 0;
+            $limit = isset($arguments['limit']) ? max(1, min(200, (int) $arguments['limit'])) : null;
+            if ($offset > 0) {
+                $query->offset($offset);
+            }
+            if ($limit !== null) {
+                $query->limit($limit);
+            }
+            $query->orderBy('id');
+
+            if ($this->truthy($arguments['compact'] ?? false)) {
+                $tasks = $query->get(['id', 'title', 'status', 'project_id', 'user_id', 'order', 'updated_at'])
+                    ->map(function (Task $task) {
+                        return [
+                            'id' => $task->id,
+                            'title' => $task->title,
+                            'status' => $task->status,
+                            'project_id' => $task->project_id,
+                            'user_id' => $task->user_id,
+                            'order' => $task->order,
+                            'updated_at' => optional($task->updated_at)->format('Y-m-d H:i:s'),
+                        ];
+                    })->values();
+            } else {
+                $tasks = $query->with('users')->get();
+            }
+
+            return ['success' => true, 'data' => $tasks, 'total' => $total];
         } catch (Exception $e) {
             return ['success' => false, 'error' => 'Failed to list tasks: ' . $e->getMessage()];
         }
+    }
+
+    private function unwrapTaskArguments($arguments): array
+    {
+        if (! is_array($arguments)) {
+            return [];
+        }
+
+        if (isset($arguments['task_data']) && is_array($arguments['task_data'])) {
+            $nested = $arguments['task_data'];
+            unset($arguments['task_data']);
+            $arguments = array_merge($nested, $arguments);
+        }
+
+        return $arguments;
+    }
+
+    private function truthy($value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        return in_array(strtolower((string) $value), ['1', 'true', 'yes', 'on'], true);
     }
 
     // Create a new project
@@ -812,7 +880,7 @@ class ToolExecutor
         }
 
         try {
-            $task->users()->attach($user_id);
+            $task->users()->syncWithoutDetaching([(int) $user_id]);
             return ['success' => true, 'message' => 'User assigned to task successfully'];
         } catch (Exception $e) {
             return ['success' => false, 'error' => 'Failed to assign user to task: ' . $e->getMessage()];
@@ -892,6 +960,16 @@ class ToolExecutor
         }
     }
 
+    public function create_appointment($arguments)
+    {
+        if (!empty($arguments['attendees']) && is_array($arguments['attendees'])) {
+            $note = 'Attendees: '.implode(', ', array_map('strval', $arguments['attendees']));
+            $arguments['description'] = trim(($arguments['description'] ?? '')."\n".$note);
+        }
+
+        return $this->add_appointment($arguments);
+    }
+
     // Add a new appointment
     public function add_appointment($arguments)
     {
@@ -903,6 +981,9 @@ class ToolExecutor
 
         if (!$title || !$start_time || !$end_time) {
             return ['success' => false, 'error' => 'Missing required parameters: title, start_time, end_time'];
+        }
+        if ($this->auth_user_id < 1) {
+            return ['success' => false, 'error' => 'No authenticated user for add_appointment'];
         }
 
         try {
@@ -1916,24 +1997,12 @@ if (!empty($extraMethods)) {
                 return ['success' => false, 'error' => 'User not found'];
             }
 
-            if (!$user->phone) {
+            $phone = $user->phone_number ?: ($user->phone ?? null);
+            if (!$phone) {
                 return ['success' => false, 'error' => 'User has no phone number'];
             }
 
-            $twilio = new \Twilio\Rest\Client(
-                config('services.twilio.sid'),
-                config('services.twilio.token')
-            );
-
-            $twilio->messages->create(
-                $user->phone,
-                [
-                    'from' => config('services.twilio.from'),
-                    'body' => $message
-                ]
-            );
-            
-            return ['success' => true, 'message' => 'SMS sent successfully'];
+            return \App\Services\Twilio::sendSms($phone, $message);
         } catch (\Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }

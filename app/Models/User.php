@@ -2,7 +2,6 @@
 
 namespace App\Models;
 
-// use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
@@ -12,7 +11,7 @@ use Illuminate\Auth\MustVerifyEmail;
 
 class User extends Authenticatable
 {
-    use  HasApiTokens, Notifiable, MustVerifyEmail;
+    use  HasApiTokens, HasFactory, Notifiable, MustVerifyEmail;
 
 
     /**
@@ -22,7 +21,7 @@ class User extends Authenticatable
      */
 
     protected $fillable = [
-        'name', 'email', 'password', 'phone_number', 'phone_verification_token', 'email_verification_token',  // other fields...
+        'name', 'email', 'username', 'password', 'phone_number', 'phone_verification_token', 'email_verification_token',
     ];
     /**
      * The attributes that should be hidden for serialization.
@@ -32,6 +31,9 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'email_verification_token',
+        'phone_verification_token',
+        'role',
     ];
 
     /**
@@ -42,6 +44,7 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
+            'phone_verified_at' => 'datetime',
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
         ];
@@ -67,9 +70,29 @@ class User extends Authenticatable
         return $this->hasMany(Assistant::class);
     }
 
+    public function assignedAssistants()
+    {
+        return $this->belongsToMany(Assistant::class, 'assistant_user')->withTimestamps();
+    }
+
     public function toolGroups()
     {
         return $this->belongsToMany(ToolGroup::class, 'tool_group_user');
+    }
+
+    public function mcpServers()
+    {
+        return $this->hasMany(McpServer::class);
+    }
+
+    public function phoneNumbers()
+    {
+        return $this->hasMany(PhoneNumber::class);
+    }
+
+    public function isCatalogAdmin(): bool
+    {
+        return $this->hasRole(['admin', 'system', 'tools_admin', 'super_admin']);
     }
 
     protected $with = ['roles', 'toolGroups'];
@@ -83,12 +106,29 @@ class User extends Authenticatable
         $roles = array_map('strtolower', $roles);
         
         // Check if user has any of the specified roles
-        return $this->roles->whereIn('name', $roles)->isNotEmpty();
+        return $this->roles->contains(function ($userRole) use ($roles) {
+            return in_array(strtolower($userRole->name), $roles, true);
+        });
+    }
+
+    public function isAdmin(): bool
+    {
+        return $this->hasRole(['admin', 'system']);
     }
 
     public function eventLogs()
     {
         return $this->morphMany(EventLog::class, 'loggable');
+    }
+
+    public function tokenBalance()
+    {
+        return $this->hasOne(TokenBalance::class);
+    }
+
+    public function tokenLedger()
+    {
+        return $this->hasMany(TokenLedger::class);
     }
 
     /**

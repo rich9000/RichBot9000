@@ -18,10 +18,11 @@ class Assistant extends Model
     protected $casts = [
         'interactive' => 'boolean',
         'is_public' => 'boolean',
+        'call_retention_days' => 'integer',
     ];
 
     protected $fillable = ['user_id','name', 'system_message', 'model_id', 'success_tool_id', 'success_assistant_id', 'fail_tool_id', 'fail_assistant_id', 'type', 'interactive', 'created_at', 'updated_at','times_used',
-        'last_used', 'is_public'];
+        'last_used', 'is_public', 'call_retention_days'];
 
 
 
@@ -42,7 +43,23 @@ class Assistant extends Model
     // Relationship with Tools (many-to-many relationship)
     public function tools()
     {
-        return $this->belongsToMany(Tool::class, 'assistant_tool');
+        return $this->belongsToMany(Tool::class, 'assistant_tool')
+            ->withPivot('requires_approval');
+    }
+
+    public function assignedUsers()
+    {
+        return $this->belongsToMany(User::class, 'assistant_user')->withTimestamps();
+    }
+
+    public function skills()
+    {
+        return $this->belongsToMany(Skill::class, 'assistant_skill')->withTimestamps();
+    }
+
+    public function skillGroups()
+    {
+        return $this->belongsToMany(SkillGroup::class, 'assistant_skill_group')->withTimestamps();
     }
     
     public function aiModel()
@@ -83,8 +100,37 @@ class Assistant extends Model
         return json_encode($this->generateTools());
     }
 
+    public static function jsonSchemaType(?string $type): string
+    {
+        return match (strtolower(trim((string) $type))) {
+            'number', 'float', 'double' => 'number',
+            'integer', 'int' => 'integer',
+            'boolean', 'bool' => 'boolean',
+            'object' => 'object',
+            'array' => 'array',
+            'null' => 'null',
+            default => 'string',
+        };
+    }
+
+    public static function jsonSchemaDescription(?string $type, string $description): string
+    {
+        $description = trim($description);
+        $raw = strtolower(trim((string) $type));
+        if ($raw === 'date') {
+            $hint = 'ISO date YYYY-MM-DD';
+            return $description === '' ? $hint : $description.' ('.$hint.')';
+        }
+        if (in_array($raw, ['datetime', 'timestamp'], true)) {
+            $hint = 'ISO-8601 datetime';
+            return $description === '' ? $hint : $description.' ('.$hint.')';
+        }
+
+        return $description;
+    }
+
     public function getRealtimeAssistantTools(){
-        return $this->tools->map(function($tool) {
+        $tools = $this->tools->map(function($tool) {
             // Create a simpler, flattened parameter structure
             $parameters = [
                 'type' => 'object',
@@ -113,11 +159,11 @@ class Assistant extends Model
                     } else {
 
                         $parameters['properties'][$param->name] = [
-                            'type' => $param->type ?: 'string', // Default to string if type is null
-                            'description' => $description
+                            'type' => self::jsonSchemaType($param->type),
+                            'description' => self::jsonSchemaDescription($param->type, $description),
                         ];
 
-                        if($param->type == 'array'){
+                        if(self::jsonSchemaType($param->type) === 'array'){
                             $parameters['properties'][$param->name]['items'] = [
                                 'type' => 'string'
                             ];
@@ -137,6 +183,11 @@ class Assistant extends Model
                 $toolDescription = "Tool to " . str_replace('_', ' ', $tool->name);
             }
 
+            // An empty PHP array encodes as [], and OpenAI rejects that as a schema.
+            if ($parameters['properties'] === []) {
+                $parameters['properties'] = (object) [];
+            }
+
             // Create the tool structure - note the removal of the nested 'function' object
             return [
                 'type' => 'function',
@@ -145,6 +196,8 @@ class Assistant extends Model
                 'parameters' => $parameters
             ];
         })->toArray();
+
+        return $tools;
     }
 
     public function getRealtimeAssistantSession()
@@ -176,9 +229,8 @@ class Assistant extends Model
 
     public function generateTools()
     {
-        // Return empty array if no tools
         if ($this->tools->isEmpty()) {
-            return collect([]);
+            return collect();
         }
 
         // Transform the tools and parameters to the desired JSON structure
@@ -197,17 +249,16 @@ class Assistant extends Model
                     'type' => 'object',
                     'properties' => $tool->parameters()->get()->mapWithKeys(function ($param) {
                         $property = [
-                            'type' => $param->type,
-                            'description' => $param->description ?? '',
+                            'type' => self::jsonSchemaType($param->type),
+                            'description' => self::jsonSchemaDescription($param->type, $param->description ?? ''),
                         ];
-                        
-                        // Add items type for array parameters
-                        if ($param->type === 'array') {
+
+                        if (self::jsonSchemaType($param->type) === 'array') {
                             $property['items'] = [
                                 'type' => 'string'
                             ];
                         }
-                        
+
                         return [
                             $param->name => $property
                         ];
@@ -220,7 +271,7 @@ class Assistant extends Model
             return $return;
         });
 
-        return $tools;
+        return $tools->values();
     }
 
 

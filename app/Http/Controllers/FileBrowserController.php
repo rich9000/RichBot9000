@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Response;
 use Illuminate\Support\Facades\Auth;
+use App\Support\SafeRelativePath;
 
 
 class FileBrowserController extends Controller
@@ -31,7 +32,10 @@ class FileBrowserController extends Controller
     public function browse(Request $request)
     {
         $path = $request->query('path', '/');
-        $path = ltrim($path, '/'); // Ensures no leading slash for Storage paths
+        $path = ltrim($path, '/');
+        if (SafeRelativePath::blocked($path)) {
+            return response()->json(['error' => 'Path not found'], 404);
+        }
 
 
 
@@ -41,8 +45,14 @@ class FileBrowserController extends Controller
             return response()->json(['error' => 'Path not found'], 404);
         }
 
-        $directories = $this->storage->directories($path);
-        $files = $this->storage->files($path);
+        $directories = array_values(array_filter(
+            $this->storage->directories($path),
+            fn ($directory) => ! SafeRelativePath::blocked($directory)
+        ));
+        $files = array_values(array_filter(
+            $this->storage->files($path),
+            fn ($file) => ! SafeRelativePath::blocked($file)
+        ));
 
         $contents = [
             'directories' => $directories,
@@ -54,7 +64,10 @@ class FileBrowserController extends Controller
 
     public function download(Request $request)
     {
-        $filePath = $request->query('file');
+        $filePath = ltrim((string) $request->query('file'), '/');
+        if ($filePath === '' || SafeRelativePath::blocked($filePath)) {
+            return response()->json(['error' => 'File not found'], 404);
+        }
 
         if (!$this->storage->exists($filePath)) {
             return response()->json(['error' => 'File not found'], 404);
@@ -99,6 +112,10 @@ class FileBrowserController extends Controller
 
     public function listConversationFiles($conversationId)
     {
+        if (! is_string($conversationId) || ! preg_match('/^[A-Za-z0-9_-]+$/', $conversationId)) {
+            return response()->json(['error' => 'Conversation not found'], 404);
+        }
+
         $basePath = "bare_logs/{$conversationId}";
         
         if (!$this->storage->exists($basePath)) {

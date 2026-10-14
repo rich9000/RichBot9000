@@ -12,11 +12,13 @@ class ConversationPath extends Model
         'name',
         'description',
         'nodes',
-        'user_id'
+        'user_id',
+        'call_retention_days',
     ];
 
     protected $casts = [
-        'nodes' => 'array'
+        'nodes' => 'array',
+        'call_retention_days' => 'integer',
     ];
 
     public function user(): BelongsTo

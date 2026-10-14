@@ -2,6 +2,7 @@
 
 namespace App\Services\Executors;
 
+use App\Http\Controllers\SurveyCampaignController;
 use App\Models\Survey;
 use App\Models\SurveyQuestion;
 use App\Models\SurveyCampaign;
@@ -9,13 +10,19 @@ use App\Models\SurveyContact;
 use App\Models\Contact;
 use App\Models\SurveyAnswer;
 use App\Models\SurveyResponse;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Exception;
 use App\Models\ContactGroup;
 use App\Models\User;
+use App\Services\Twilio;
+use App\Support\SurveyProgress;
+use App\Support\SurveySkipLogic;
 
 class SurveyExecutor
 {
@@ -37,6 +44,69 @@ class SurveyExecutor
         $this->conversation = $conversation;
     }
 
+    private function makeCampaign(Survey $survey, array $attrs): SurveyCampaign
+    {
+        return SurveyCampaign::create(array_merge($survey->campaignCompletionDefaults(), $attrs));
+    }
+
+    private function takingContext(array $arguments): array
+    {
+        $state = is_array($this->conversation?->path_state) ? $this->conversation->path_state : [];
+
+        return [
+            'campaign_id' => $arguments['campaign_id'] ?? $state['campaign_id'] ?? null,
+            'contact_id' => $arguments['contact_id'] ?? $state['contact_id'] ?? null,
+            'campaign_contact_id' => $arguments['campaign_contact_id'] ?? $state['campaign_contact_id'] ?? null,
+            'response_id' => $arguments['response_id'] ?? $state['response_id'] ?? null,
+            'survey_id' => $arguments['survey_id'] ?? $state['survey_id'] ?? null,
+        ];
+    }
+
+    private function resolvedShowIf(Survey $survey, array $arguments, ?SurveyQuestion $current = null): array
+    {
+        $parentId = $arguments['show_if_question_id'] ?? null;
+        if ($parentId === null || $parentId === '' || (int) $parentId === 0) {
+            return ['question_id' => null, 'answer' => null, 'error' => null];
+        }
+
+        $questions = $survey->questions()->orderBy('order')->get();
+        $error = SurveySkipLogic::conditionError(
+            $questions,
+            $parentId,
+            $current?->id,
+            $arguments['order'] ?? $current?->order
+        );
+        if ($error) {
+            return ['question_id' => null, 'answer' => null, 'error' => $error];
+        }
+
+        $answer = trim((string) ($arguments['show_if_answer'] ?? ''));
+
+        return [
+            'question_id' => (int) $parentId,
+            'answer' => $answer !== '' ? $answer : null,
+            'error' => null,
+        ];
+    }
+
+    private function findCampaignSurveyContact($campaignId, $contactId, $surveyContactId = null): ?SurveyContact
+    {
+        if ($surveyContactId) {
+            $row = SurveyContact::find($surveyContactId);
+            if ($row && (! $campaignId || (int) $row->survey_campaign_id === (int) $campaignId)) {
+                return $row;
+            }
+        }
+        if (! $campaignId || ! $contactId) {
+            return null;
+        }
+
+        return SurveyContact::query()
+            ->where('survey_campaign_id', $campaignId)
+            ->whereHas('contactGroup', fn ($q) => $q->where('contact_id', $contactId))
+            ->first();
+    }
+
 
 
 
@@ -49,14 +119,21 @@ class SurveyExecutor
     {
         try {
             $status = $arguments['status'] ?? 'all';
-            $surveys = Survey::when($status !== 'all', function($query) use ($status) {
+            $surveys = Survey::query()->when($status !== 'all', function ($query) use ($status) {
                 return $query->where('status', $status);
+            })->when($this->user && ! $this->user->isAdmin() && (int) $this->user->id !== 1, function ($query) {
+                return $query->where('created_by', $this->user->id);
             })->get();
             
             return ['success' => true, 'data' => $surveys];
         } catch (\Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    public function surveys_list($arguments)
+    {
+        return $this->survey_list($arguments ?? []);
     }
 
     /**
@@ -80,6 +157,7 @@ class SurveyExecutor
                 'description' => $arguments['description'] ?? null,
                 'status' => $arguments['status'] ?? 'draft',
                 'created_by' => $this->user->id,
+                'assistant_id' => Survey::defaultCallAssistant()?->id,
             ]);
 
             return ['success' => true, 'data' => $survey];
@@ -107,6 +185,9 @@ class SurveyExecutor
             if (!$survey) {
                 return ['success' => false, 'error' => 'Survey not found'];
             }
+            if ($denied = $this->denyForeignSurvey($survey)) {
+                return $denied;
+            }
 
             if($this->conversation){
 
@@ -120,7 +201,13 @@ class SurveyExecutor
 
             }
 
-            return ['success' => true, 'data' => $survey];
+            return ['success' => true, 'data' => array_merge(
+                $survey->toArray(),
+                [
+                    'questions' => $survey->questions->toArray(),
+                    'navigate' => '/surveys/'.$survey->id,
+                ]
+            )];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -131,6 +218,14 @@ class SurveyExecutor
      */
     public function survey_update($arguments)
     {
+        if (isset($arguments['survey_data']) && is_array($arguments['survey_data'])) {
+            $arguments = array_merge($arguments['survey_data'], $arguments);
+            unset($arguments['survey_data']);
+        }
+        if (! isset($arguments['title']) || trim((string) $arguments['title']) === '') {
+            $arguments['title'] = $arguments['survey_title'] ?? $arguments['name'] ?? null;
+        }
+
         $surveyId = $arguments['survey_id'] ?? null;
         
         if (!$surveyId) {
@@ -138,9 +233,14 @@ class SurveyExecutor
         }
 
         $validator = Validator::make($arguments, [
-            'title' => 'required|string|max:255',
+            'title' => 'nullable|string|max:255',
             'description' => 'nullable|string',
             'status' => 'nullable|in:draft,active,archived',
+            'call_prompt' => 'nullable|string',
+            'take_assistant_id' => 'nullable|integer',
+            'take_prompt' => 'nullable|string',
+            'completion_assistant_id' => 'nullable|integer',
+            'completion_prompt' => 'nullable|string',
         ]);
 
         if ($validator->fails()) {
@@ -153,12 +253,29 @@ class SurveyExecutor
             if (!$survey) {
                 return ['success' => false, 'error' => 'Survey not found'];
             }
+            if ($denied = $this->denyForeignSurvey($survey)) {
+                return $denied;
+            }
 
-            $survey->update([
-                'title' => $arguments['title'],
-                'description' => $arguments['description'] ?? $survey->description,
-                'status' => $arguments['status'] ?? $survey->status,
-            ]);
+            $payload = [];
+            if (isset($arguments['title']) && trim((string) $arguments['title']) !== '') {
+                $payload['title'] = trim($arguments['title']);
+            }
+            if (array_key_exists('description', $arguments)) {
+                $payload['description'] = $arguments['description'];
+            }
+            if (! empty($arguments['status'])) {
+                $payload['status'] = $arguments['status'];
+            }
+            foreach (['call_prompt', 'take_assistant_id', 'take_prompt', 'completion_assistant_id', 'completion_prompt'] as $field) {
+                if (array_key_exists($field, $arguments)) {
+                    $payload[$field] = $arguments[$field] === '' ? null : $arguments[$field];
+                }
+            }
+            if ($payload) {
+                $survey->update($payload);
+                $survey->refresh();
+            }
 
             return ['success' => true, 'data' => $survey];
         } catch (Exception $e) {
@@ -183,6 +300,9 @@ class SurveyExecutor
             if (!$survey) {
                 return ['success' => false, 'error' => 'Survey not found'];
             }
+            if ($denied = $this->denyForeignSurvey($survey)) {
+                return $denied;
+            }
 
             $survey->delete();
             return ['success' => true, 'message' => 'Survey deleted successfully'];
@@ -205,9 +325,11 @@ class SurveyExecutor
         $validator = Validator::make($arguments, [
             'question_text' => 'required|string',
             'question_type' => 'required|string',
-            'options' => 'nullable|string',
+            'options' => 'nullable',
             'required' => 'boolean',
             'order' => 'nullable|integer',
+            'show_if_question_id' => 'nullable|integer',
+            'show_if_answer' => 'nullable|string|max:255',
         ]);
 
         if ($validator->fails()) {
@@ -220,20 +342,17 @@ class SurveyExecutor
             if (!$survey) {
                 return ['success' => false, 'error' => 'Survey not found'];
             }
+            if ($denied = $this->denyForeignSurvey($survey)) {
+                return $denied;
+            }
 
             $maxOrder = $survey->questions()->max('order') ?? 0;
 
-            // Process options string into array
-            $options = null;
-            if (!empty($arguments['options'])) {
-                // Try to decode as JSON first
-                $jsonOptions = json_decode($arguments['options'], true);
-                if (json_last_error() === JSON_ERROR_NONE) {
-                    $options = $jsonOptions;
-                } else {
-                    // If not JSON, try CSV
-                    $options = array_map('trim', explode(',', $arguments['options']));
-                }
+            $options = \App\Support\SurveyQuestionTypes::parseOptions($arguments['options'] ?? null);
+            $showIf = $this->resolvedShowIf($survey, $arguments);
+
+            if ($showIf['error']) {
+                return ['success' => false, 'error' => $showIf['error']];
             }
 
             $question = $survey->questions()->create([
@@ -242,6 +361,8 @@ class SurveyExecutor
                 'options' => $options,
                 'required' => $arguments['required'] ?? true,
                 'order' => $arguments['order'] ?? ($maxOrder + 1),
+                'show_if_question_id' => $showIf['question_id'],
+                'show_if_answer' => $showIf['answer'],
             ]);
 
             return ['success' => true, 'data' => $question];
@@ -264,9 +385,11 @@ class SurveyExecutor
         $validator = Validator::make($arguments, [
             'question_text' => 'required|string',
             'question_type' => 'required|string',
-            'options' => 'nullable|string',
+            'options' => 'nullable',
             'required' => 'boolean',
             'order' => 'nullable|integer',
+            'show_if_question_id' => 'nullable|integer',
+            'show_if_answer' => 'nullable|string|max:255',
         ]);
 
         if ($validator->fails()) {
@@ -280,17 +403,19 @@ class SurveyExecutor
                 return ['success' => false, 'error' => 'Question not found'];
             }
 
-            // Process options string into array
-            $options = null;
-            if (!empty($arguments['options'])) {
-                // Try to decode as JSON first
-                $jsonOptions = json_decode($arguments['options'], true);
-                if (json_last_error() === JSON_ERROR_NONE) {
-                    $options = $jsonOptions;
-                } else {
-                    // If not JSON, try CSV
-                    $options = array_map('trim', explode(',', $arguments['options']));
+            $options = array_key_exists('options', $arguments)
+                ? \App\Support\SurveyQuestionTypes::parseOptions($arguments['options'])
+                : $question->options;
+
+            $showIfQuestionId = $question->show_if_question_id;
+            $showIfAnswer = $question->show_if_answer;
+            if (array_key_exists('show_if_question_id', $arguments) || array_key_exists('show_if_answer', $arguments)) {
+                $showIf = $this->resolvedShowIf($question->survey, $arguments, $question);
+                if ($showIf['error']) {
+                    return ['success' => false, 'error' => $showIf['error']];
                 }
+                $showIfQuestionId = $showIf['question_id'];
+                $showIfAnswer = $showIf['answer'];
             }
 
             $question->update([
@@ -299,6 +424,8 @@ class SurveyExecutor
                 'options' => $options,
                 'required' => $arguments['required'] ?? $question->required,
                 'order' => $arguments['order'] ?? $question->order,
+                'show_if_question_id' => $showIfQuestionId,
+                'show_if_answer' => $showIfAnswer,
             ]);
 
             return ['success' => true, 'data' => $question];
@@ -399,6 +526,9 @@ class SurveyExecutor
             $campaigns = SurveyCampaign::where('survey_id', $surveyId)
                 ->with('creator:id,name')
                 ->withCount('surveyContacts')
+                ->when(!empty($arguments['kind']), function ($query) use ($arguments) {
+                    return $query->where('kind', $arguments['kind']);
+                })
                 ->orderBy('created_at', 'desc')
                 ->get();
 
@@ -415,7 +545,7 @@ class SurveyExecutor
     {
         $surveyId = $arguments['survey_id'] ?? null;
 
-        if(!$this->user)
+        if(!$this->user && !Auth::user())
         {
             return ['success' => false, 'error' => 'User is required'];
         }
@@ -430,21 +560,33 @@ class SurveyExecutor
             'start_date' => 'nullable|date',
             'end_date' => 'nullable|date|after_or_equal:start_date',
             'status' => 'nullable|in:pending,active,completed',
+            'kind' => 'nullable|in:campaign,oneshot',
+            'invite_channel' => 'nullable|in:email,sms,phone',
         ]);
 
         if ($validator->fails()) {
             return ['success' => false, 'error' => $validator->errors()->all()];
         }
 
+        $survey = Survey::find($surveyId);
+        if (!$survey) {
+            return ['success' => false, 'error' => 'Survey not found'];
+        }
+        if ($denied = $this->denyForeignSurvey($survey)) {
+            return $denied;
+        }
+
         try {
-            $campaign = SurveyCampaign::create([
-                'survey_id' => $surveyId,
+            $campaign = $this->makeCampaign($survey, [
+                'survey_id' => $survey->id,
                 'name' => $arguments['name'],
                 'description' => $arguments['description'] ?? null,
                 'start_date' => $arguments['start_date'] ?? null,
                 'end_date' => $arguments['end_date'] ?? null,
                 'status' => $arguments['status'] ?? 'pending',
-                'created_by' => $this->user->id,
+                'kind' => $arguments['kind'] ?? 'campaign',
+                'invite_channel' => $arguments['invite_channel'] ?? null,
+                'created_by' => $this->actorUser()->id,
             ]);
 
             return ['success' => true, 'data' => $campaign];
@@ -495,6 +637,11 @@ class SurveyExecutor
             'start_date' => 'nullable|date',
             'end_date' => 'nullable|date|after_or_equal:start_date',
             'status' => 'nullable|in:pending,active,completed',
+            'kind' => 'nullable|in:campaign,oneshot',
+            'take_assistant_id' => 'nullable|integer',
+            'take_prompt' => 'nullable|string',
+            'completion_assistant_id' => 'nullable|integer',
+            'completion_prompt' => 'nullable|string',
         ]);
 
         if ($validator->fails()) {
@@ -508,13 +655,32 @@ class SurveyExecutor
                 return ['success' => false, 'error' => 'Campaign not found'];
             }
 
-            $campaign->update([
+            $wasComplete = $campaign->status === 'completed';
+            $payload = [
                 'name' => $arguments['name'],
                 'description' => $arguments['description'] ?? $campaign->description,
                 'start_date' => $arguments['start_date'] ?? $campaign->start_date,
                 'end_date' => $arguments['end_date'] ?? $campaign->end_date,
                 'status' => $arguments['status'] ?? $campaign->status,
-            ]);
+                'kind' => $arguments['kind'] ?? $campaign->kind,
+            ];
+            if (array_key_exists('completion_assistant_id', $arguments)) {
+                $payload['completion_assistant_id'] = $arguments['completion_assistant_id'] ?: null;
+            }
+            if (array_key_exists('completion_prompt', $arguments)) {
+                $payload['completion_prompt'] = $arguments['completion_prompt'];
+            }
+            if (array_key_exists('take_assistant_id', $arguments)) {
+                $payload['take_assistant_id'] = $arguments['take_assistant_id'] ?: null;
+            }
+            if (array_key_exists('take_prompt', $arguments)) {
+                $payload['take_prompt'] = $arguments['take_prompt'];
+            }
+            $campaign->update($payload);
+
+            if (! $wasComplete && $campaign->status === 'completed') {
+                app(\App\Services\SurveyCampaignCompletionService::class)->queue($campaign);
+            }
 
             return ['success' => true, 'data' => $campaign];
         } catch (Exception $e) {
@@ -561,7 +727,9 @@ class SurveyExecutor
         try {
             $contacts = SurveyContact::where('survey_campaign_id', $campaignId)
                 ->with(['contactGroup.contact:id,email,phone,opt_in_at'])
-                ->get();
+                ->get()
+                ->map(fn (SurveyContact $row) => $this->flattenSurveyContact($row))
+                ->values();
 
             return ['success' => true, 'data' => $contacts];
         } catch (Exception $e) {
@@ -575,131 +743,50 @@ class SurveyExecutor
     public function survey_campaign_contacts_add($arguments)
     {
         $campaignId = $arguments['campaign_id'] ?? null;
-        $contactIds = $arguments['contact_ids'] ?? [];
+        $contactIds = $this->parseContactIds($arguments['contact_ids'] ?? []);
         $email = $arguments['email'] ?? null;
         $phone = $arguments['phone'] ?? null;
         $name = $arguments['name'] ?? null;
-        
+        $allDirectory = $this->truthy($arguments['all_directory_contacts'] ?? false);
+
         if (!$campaignId) {
             return ['success' => false, 'error' => 'Campaign ID is required'];
         }
 
         try {
+            $user = $this->actorUser();
             $campaign = SurveyCampaign::findOrFail($campaignId);
-            $user = Auth::user();
             $addedContacts = [];
+            $errors = [];
 
-            // Add by contact IDs
-            if (!empty($contactIds)) {
-                foreach ($contactIds as $contactId) {
-                    try {
-                        $contact = Contact::findOrFail($contactId);
-                        
-                        // Create or get user's contact group
-                        $userContactGroup = ContactGroup::firstOrCreate(
-                            [
-                                'contact_id' => $contact->id,
-                                'groupable_type' => User::class,
-                                'groupable_id' => $user->id
-                            ],
-                            [
-                                'name' => $contact->email,
-                                'type' => 'contact',
-                                'allowed_to_contact' => true
-                            ]
-                        );
-
-                        // Create campaign's contact group
-                        $campaignContactGroup = ContactGroup::firstOrCreate(
-                            [
-                                'contact_id' => $contact->id,
-                                'groupable_type' => SurveyCampaign::class,
-                                'groupable_id' => $campaign->id
-                            ],
-                            [
-                                'name' => $userContactGroup->name,
-                                'type' => 'survey_contact',
-                                'allowed_to_contact' => true
-                            ]
-                        );
-
-                        // Create survey contact
-                        $surveyContact = SurveyContact::firstOrCreate(
-                            [
-                                'survey_campaign_id' => $campaign->id,
-                                'contact_group_id' => $campaignContactGroup->id
-                            ],
-                            ['status' => 'pending']
-                        );
-
-                        if ($surveyContact->wasRecentlyCreated) {
-                            $addedContacts[] = $surveyContact;
-                        }
-                    } catch (\Exception $e) {
-                        continue;
-                    }
-                }
+            if ($allDirectory) {
+                $directoryIds = $this->userContactsQuery($user)->orderBy('id')->limit(500)->pluck('id')->all();
+                $contactIds = array_values(array_unique(array_merge($contactIds, array_map('intval', $directoryIds))));
             }
 
-            // Add by email
-            if (!empty($email)) {
-                try {
-                    // Find or create contact
-                    $contact = Contact::firstOrCreate(
-                        ['email' => $email],
-                        [
-                            'user_id' => $user->id,
-                            'phone' => $phone,
-                            'opt_in_at' => now()
-                        ]
-                    );
-
-                    // Create user's contact group
-                    $userContactGroup = ContactGroup::firstOrCreate(
-                        [
-                            'contact_id' => $contact->id,
-                            'groupable_type' => User::class,
-                            'groupable_id' => $user->id
-                        ],
-                        [
-                            'name' => $name ?? $contact->email,
-                            'type' => 'contact',
-                            'allowed_to_contact' => true
-                        ]
-                    );
-
-                    // Create campaign's contact group
-                    $campaignContactGroup = ContactGroup::firstOrCreate(
-                        [
-                            'contact_id' => $contact->id,
-                            'groupable_type' => SurveyCampaign::class,
-                            'groupable_id' => $campaign->id
-                        ],
-                        [
-                            'name' => $userContactGroup->name,
-                            'type' => 'survey_contact',
-                            'allowed_to_contact' => true
-                        ]
-                    );
-
-                    // Create survey contact
-                    $surveyContact = SurveyContact::firstOrCreate(
-                        [
-                            'survey_campaign_id' => $campaign->id,
-                            'contact_group_id' => $campaignContactGroup->id
-                        ],
-                        ['status' => 'pending']
-                    );
-
-                    if ($surveyContact->wasRecentlyCreated) {
-                        $addedContacts[] = $surveyContact;
-                    }
-                } catch (\Exception $e) {
-                    // Continue to next contact
+            foreach ($contactIds as $contactId) {
+                $contact = Contact::find($contactId);
+                if (!$contact) {
+                    $errors[] = "Contact {$contactId} not found";
+                    continue;
                 }
+                $addedContacts[] = $this->addContactToCampaign($campaign, $contact, $user, $name);
             }
 
-            return ['success' => true, 'data' => $addedContacts];
+            if ($email || $phone) {
+                $contact = $this->findOrCreateUserContact($user, $email, $phone, $name);
+                $addedContacts[] = $this->addContactToCampaign($campaign, $contact, $user, $name);
+            }
+
+            if (empty($contactIds) && !$email && !$phone) {
+                return ['success' => false, 'error' => 'Provide contact_ids, email, phone, or all_directory_contacts'];
+            }
+
+            return [
+                'success' => true,
+                'data' => array_map(fn (SurveyContact $row) => $this->flattenSurveyContact($row->load('contactGroup.contact')), $addedContacts),
+                'errors' => $errors,
+            ];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -766,169 +853,103 @@ class SurveyExecutor
      */
     public function survey_start($arguments)
     {
+        try {
+            $campaignContactId = $arguments['campaign_contact_id'] ?? null;
+            $campaignId = $arguments['campaign_id'] ?? null;
+            $surveyId = $arguments['survey_id'] ?? null;
+            $contactId = $arguments['contact_id'] ?? null;
 
+            $surveyContact = null;
+            $campaign = null;
+            $survey = null;
+            $contact = null;
 
+            if ($campaignContactId) {
+                $surveyContact = SurveyContact::with('contact')->find($campaignContactId);
+                if (! $surveyContact) {
+                    return ['success' => false, 'error' => 'Survey contact not found'];
+                }
+                $campaign = SurveyCampaign::find($surveyContact->survey_campaign_id);
+                $survey = $campaign?->survey ?: Survey::find($campaign?->survey_id);
+            } elseif ($campaignId && $contactId) {
+                $campaign = SurveyCampaign::find($campaignId);
+                $contact = Contact::find($contactId);
+                if (! $campaign || ! $contact) {
+                    return ['success' => false, 'error' => 'Campaign and contact are required'];
+                }
+                $survey = $campaign->survey ?: Survey::find($campaign->survey_id);
+                $owner = $this->user ?: User::find($campaign->created_by);
+                if (! $owner) {
+                    return ['success' => false, 'error' => 'Could not attach this contact to the campaign'];
+                }
+                $surveyContact = $this->findCampaignSurveyContact($campaign->id, $contact->id)
+                    ?: $this->addContactToCampaign($campaign, $contact, $owner);
+            } elseif ($surveyId && $contactId) {
+                $survey = Survey::find($surveyId);
+                $contact = Contact::find($contactId);
+                if (! $survey || ! $contact) {
+                    return ['success' => false, 'error' => 'Survey and contact are required'];
+                }
+                $owner = $this->user ?: User::find($survey->created_by);
+                if (! $owner) {
+                    return ['success' => false, 'error' => 'Could not start this survey'];
+                }
+                $campaign = $this->makeCampaign($survey, [
+                    'survey_id' => $survey->id,
+                    'name' => 'Direct Survey - '.$survey->title,
+                    'description' => 'Campaign created automatically for direct survey access',
+                    'status' => 'active',
+                    'created_by' => $owner->id,
+                ]);
+                $surveyContact = $this->addContactToCampaign($campaign, $contact, $owner);
+            } else {
+                return ['success' => false, 'error' => 'Provide campaign_contact_id, or campaign_id and contact_id, or survey_id and contact_id'];
+            }
 
-        if($arguments['contact_id'] && $arguments['survey_id']){
+            if (! $campaign || ! $survey || ! $surveyContact) {
+                return ['success' => false, 'error' => 'Could not start the survey'];
+            }
 
-            $contact = Contact::find($arguments['contact_id']);
-            $survey = Survey::find($arguments['survey_id']);
+            $resolvedContactId = $contact?->id
+                ?: $surveyContact->contact?->id
+                ?: $surveyContact->contactGroup?->contact_id;
 
-            $response = SurveyResponse::create([
-                'survey_id' => $survey->id,
-                'contact_id' => $contact->id,
-                'started_at' => now()
-            ]);
+            $state = is_array($this->conversation?->path_state) ? $this->conversation->path_state : [];
+            $response = ! empty($state['response_id']) ? SurveyResponse::find($state['response_id']) : null;
+            if (! $response || (int) $response->survey_contact_id !== (int) $surveyContact->id) {
+                $response = SurveyProgress::responseFor($surveyContact, true);
+            }
+            if ($response->completed_at) {
+                return ['success' => false, 'error' => 'This contact already completed the survey'];
+            }
+            if (! $response->started_at) {
+                $response->started_at = now();
+                $response->save();
+            }
 
-            if($this->conversation)
-            {
+            $surveyContact->update(['status' => 'in_progress']);
 
-                $path_state = $this->conversation->path_state;
-
-                $path_state['response_id'] = $response->id;
-                $path_state['response'] = $response;
-                $path_state['survey_info'] = $survey;
-                $path_state['contact'] = $contact;
-                $path_state['style'] = 'casual';
-
-
-                $this->conversation->path_state = $path_state;
-
+            if ($this->conversation) {
+                $pathState = is_array($this->conversation->path_state) ? $this->conversation->path_state : [];
+                $pathState['survey_id'] = $survey->id;
+                $pathState['campaign_id'] = $campaign->id;
+                $pathState['response_id'] = $response->id;
+                $pathState['contact_id'] = $resolvedContactId;
+                $pathState['campaign_contact_id'] = $surveyContact->id;
+                $this->conversation->path_state = $pathState;
                 $this->conversation->save();
             }
 
-            return ['success' => true, 'data' => $response];
-
-
-
-        }
-
-        try {
-
-
-            //$surveyId = $arguments['survey_id'] ?? null;
-            $campaignContactId = $arguments['campaign_contact_id'] ?? null;
-
-            $surveyContact = SurveyContact::find($campaignContactId);
-
-            $campaign = SurveyCampaign::find($surveyContact->survey_campaign_id);
-            $survey = Survey::find($campaign->survey_id);   
-
-
-            if($this->conversation)
-            {
-
-                $path_state = $this->conversation->path_state;
-                
-                Log::info("[SurveyCampaignController][startSurvey] **********", ['path_state' => $path_state]);
-
-                if(!isset($path_state['response_id'])){
-                    
-                        $response = SurveyResponse::create([
-                            'survey_id' => $campaign->survey_id,
-                            'survey_campaign_id' => $campaign->id,
-                            'survey_contact_id' => $surveyContact->id,
-                            'contact_id' => $surveyContact->contact_id,               
-                            'started_at' => now()
-                        ]);
-                    
-                } else {
-                
-                        $response = SurveyResponse::find($path_state['response_id']);
-
-                }
-
-            } else {
-
-
-
-                $path_state = [
-                    'survey_id' => $campaign->survey_id,
-                    'campaign_id' => $campaign->id,
+            return [
+                'success' => true,
+                'message' => 'Survey started successfully',
+                'data' => [
                     'response_id' => $response->id,
-                    'contact' => $surveyContact->contact,
-                    'style' => $request->style ?? 'casual',
-                ];
-
-
-
-                $response = SurveyResponse::create([
-                    'survey_id' => $campaign->survey_id,
-                    'survey_campaign_id' => $campaign->id,
-                    'survey_contact_id' => $surveyContact->id,
-                    'contact_id' => $surveyContact->contact_id,               
-                    'started_at' => now()
-                ]);
-            }   
-
-
-
-
-
-            
-                if (!$campaignContactId) {
-                    return ['success' => false, 'error' => 'Campaign Contact ID is required'];
-                }
-
-        
-            
-
-
-                Log::info("[SurveyExecutor][survey_start] **********", ['surveyContact' => $surveyContact]);
-
-                if (!$surveyContact) {
-                    return ['success' => false, 'error' => 'Survey contact not found'];
-                }
-
-                Log::info("[SurveyExecutor][survey_start] **********", ['path_state survey_id' => $path_state['survey_id']]);
-                Log::info("[SurveyExecutor][survey_start] **********", ['path_state campaign_id' => $path_state['campaign_id']]);
-                Log::info("[SurveyExecutor][survey_start] **********", ['path_state response_id' => $path_state['response_id']]);
-
-                // Get the survey
-                $survey = Survey::find($path_state['survey_id']);
-                Log::info("[SurveyExecutor][survey_start] **********", ['survey' => $survey]);
-                if (!$survey) {
-                    return ['success' => false, 'error' => 'Survey not found'];
-                }
-
-                $campaign = SurveyCampaign::find($path_state['campaign_id']);
-                Log::info("[SurveyExecutor][survey_start] **********", ['campaign' => $campaign]);
-                // If no campaign ID provided, create a new campaign
-                if (!$campaign) {
-                    $campaign = SurveyCampaign::create([
-                        'survey_id' => $survey->id,
-                        'name' => 'Direct Survey - ' . $survey->title,
-                        'description' => 'Campaign created automatically for direct survey access',
-                        'status' => 'active',
-                        'created_by' => $this->user->id,
-                    ]);
-                    
-                }
-
-                $campaignId = $campaign->id;
-                Log::info("[SurveyExecutor][survey_start] **********", ['campaignId' => $campaignId]);
-
-                // Create a new survey response
-                $surveyResponse = SurveyResponse::create([
+                    'campaign_id' => $campaign->id,
                     'survey_id' => $survey->id,
-                    'survey_campaign_id' => $campaign->id,
-                    'survey_contact_id' => $surveyContact->id,
-                    'contact_id' => $surveyContact->contact_id,                    
-                    'status' => 'in_progress',
-                    'started_at' => now(),
-                ]);
-
-                // Update contact status to in_progress
-                $surveyContact->update(['status' => 'in_progress']);
-
-                return [
-                    'success' => true, 
-                    'message' => 'Survey started successfully',
-                    'data' => [
-                        'response_id' => $surveyResponse->id,
-                        'campaign_id' => $campaignId
-                    ]
-                ];
+                    'contact_id' => $resolvedContactId,
+                ],
+            ];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -939,8 +960,9 @@ class SurveyExecutor
      */
     public function survey_question_next($arguments)
     {
-        $campaignId = $arguments['campaign_id'] ?? null;
-        $contactId = $arguments['contact_id'] ?? null;
+        $ctx = $this->takingContext($arguments);
+        $campaignId = $ctx['campaign_id'];
+        $contactId = $ctx['contact_id'];
         
         if (!$campaignId || !$contactId) {
             return ['success' => false, 'error' => 'Campaign ID and Contact ID are required'];
@@ -953,23 +975,48 @@ class SurveyExecutor
                 return ['success' => false, 'error' => 'Campaign not found'];
             }
 
-            // Get all answered questions for this contact
-            $answeredQuestionIds = SurveyAnswer::where('survey_campaign_id', $campaignId)
-                ->where('contact_id', $contactId)
-                ->pluck('question_id')
-                ->toArray();
+            $surveyContact = $this->findCampaignSurveyContact($campaignId, $contactId, $ctx['campaign_contact_id']);
+            $responseQuery = SurveyResponse::where('survey_campaign_id', $campaignId)
+                ->whereNull('completed_at');
+            if ($ctx['response_id']) {
+                $responseQuery->where('id', $ctx['response_id']);
+            } elseif ($surveyContact) {
+                $responseQuery->where('survey_contact_id', $surveyContact->id);
+            }
+            $response = $responseQuery->latest()->first();
 
-            // Find the first unanswered question
-            $nextQuestion = $campaign->survey->questions
-                ->whereNotIn('id', $answeredQuestionIds)
-                ->sortBy('order')
-                ->first();
+            $answerRows = $response
+                ? SurveyAnswer::where('survey_response_id', $response->id)->get()
+                : collect();
+            $answeredQuestionIds = $answerRows
+                ->pluck('survey_question_id')
+                ->filter()
+                ->merge($answerRows->pluck('question_id'))
+                ->unique()
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            $answerMap = SurveySkipLogic::mapFromAnswerModels($answerRows);
+            $questions = $campaign->survey->questions->sortBy('order')->values();
+
+            $nextQuestion = $questions->first(function ($question) use ($answeredQuestionIds, $questions, $answerMap) {
+                if (in_array((int) $question->id, $answeredQuestionIds, true)) {
+                    return false;
+                }
+
+                return SurveySkipLogic::isShown($question, $questions, $answerMap);
+            });
 
             if (!$nextQuestion) {
                 return ['success' => false, 'error' => 'No more questions available'];
             }
 
-            return ['success' => true, 'data' => $nextQuestion];
+            $data = $nextQuestion->toArray();
+            $interview = $nextQuestion->interviewMeta();
+            if ($interview) {
+                $data['interview'] = $interview;
+            }
+
+            return ['success' => true, 'data' => $data];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -980,8 +1027,9 @@ class SurveyExecutor
      */
     public function survey_answer_submit($arguments)
     {
-        $campaignId = $arguments['campaign_id'] ?? null;
-        $contactId = $arguments['contact_id'] ?? null;
+        $ctx = $this->takingContext($arguments);
+        $campaignId = $ctx['campaign_id'];
+        $contactId = $ctx['contact_id'];
         $questionId = $arguments['question_id'] ?? null;
         $answer = $arguments['answer'] ?? null;
         
@@ -990,7 +1038,6 @@ class SurveyExecutor
         }
 
         try {
-            // Verify the question exists and belongs to the campaign's survey
             $campaign = SurveyCampaign::with('survey.questions')->find($campaignId);
             if (!$campaign) {
                 return ['success' => false, 'error' => 'Campaign not found'];
@@ -1001,44 +1048,55 @@ class SurveyExecutor
                 return ['success' => false, 'error' => 'Question not found in this survey'];
             }
 
-            // Get the survey contact
-            $surveyContact = SurveyContact::where('survey_campaign_id', $campaignId)
-                ->where('contact_id', $contactId)
-                ->first();
+            $surveyContact = $this->findCampaignSurveyContact($campaignId, $contactId, $ctx['campaign_contact_id']);
 
             if (!$surveyContact) {
                 return ['success' => false, 'error' => 'Contact not found in this campaign'];
             }
 
-            // Get the active survey response
             $surveyResponse = SurveyResponse::where('survey_campaign_id', $campaignId)
-                ->where('contact_id', $contactId)
+                ->where('survey_contact_id', $surveyContact->id)
                 ->where('completed_at', null)
                 ->latest()
                 ->first();
+            if (!$surveyResponse && $ctx['response_id']) {
+                $surveyResponse = SurveyResponse::find($ctx['response_id']);
+            }
 
             if (!$surveyResponse) {
                 return ['success' => false, 'error' => 'No active survey response found'];
             }
 
-            // Process answer if it's a string that might be JSON or CSV
             $answerData = null;
             $answerText = null;
+            $isInterview = \App\Support\SurveyQuestionTypes::isInterview($question->question_type);
 
-            if (is_string($answer)) {
-                // Try to decode as JSON first
+            if ($isInterview) {
+                if (is_array($answer)) {
+                    $answerData = $answer;
+                    $answerText = \App\Support\SurveyQuestionTypes::answerText($answerData);
+                } else {
+                    $answerText = (string) $answer;
+                    $decoded = json_decode($answerText, true);
+                    $answerData = is_array($decoded)
+                        ? $decoded
+                        : ['mode' => $question->question_type, 'summary' => $answerText];
+                    $answerText = \App\Support\SurveyQuestionTypes::answerText($answerData, $answerText);
+                }
+            } elseif (is_string($answer)) {
                 $jsonAnswer = json_decode($answer, true);
                 if (json_last_error() === JSON_ERROR_NONE) {
                     $answerData = $jsonAnswer;
+                    $answerText = \App\Support\SurveyQuestionTypes::answerText($answerData, $answer);
+                } elseif ($question->question_type === 'multiple_choice' && str_contains($answer, ',')) {
+                    $answerData = array_map('trim', explode(',', $answer));
+                    $answerText = $answer;
                 } else {
-                    // If not JSON and contains commas, treat as CSV
-                    if (strpos($answer, ',') !== false) {
-                        $answerData = array_map('trim', explode(',', $answer));
-                    } else {
-                        // Single string answer
-                        $answerText = $answer;
-                    }
+                    $answerText = $answer;
                 }
+            } elseif (is_array($answer)) {
+                $answerData = $answer;
+                $answerText = \App\Support\SurveyQuestionTypes::answerText($answerData);
             }
 
 
@@ -1051,9 +1109,6 @@ class SurveyExecutor
                 ],
                 [
                     'survey_campaign_id' => $campaignId,
-                    'survey_contact_id' => $surveyContact->id,
-                    
-                    'contact_id' => $contactId,
                     'survey_question_id' => $questionId,
                     'answer_text' => $answerText,
                     'answer_data' => $answerData
@@ -1071,8 +1126,9 @@ class SurveyExecutor
      */
     public function survey_progress_get($arguments)
     {
-        $campaignId = $arguments['campaign_id'] ?? null;
-        $contactId = $arguments['contact_id'] ?? null;
+        $ctx = $this->takingContext($arguments);
+        $campaignId = $ctx['campaign_id'];
+        $contactId = $ctx['contact_id'];
         
         if (!$campaignId || !$contactId) {
             return ['success' => false, 'error' => 'Campaign ID and Contact ID are required'];
@@ -1085,10 +1141,30 @@ class SurveyExecutor
                 return ['success' => false, 'error' => 'Campaign not found'];
             }
 
-            $totalQuestions = $campaign->survey->questions->count();
-            $answeredQuestions = SurveyAnswer::where('survey_campaign_id', $campaignId)
-                ->where('contact_id', $contactId)
-                ->count();
+            $surveyContact = $this->findCampaignSurveyContact($campaignId, $contactId, $ctx['campaign_contact_id']);
+            $responseQuery = SurveyResponse::where('survey_campaign_id', $campaignId);
+            if ($ctx['response_id']) {
+                $responseQuery->where('id', $ctx['response_id']);
+            } elseif ($surveyContact) {
+                $responseQuery->where('survey_contact_id', $surveyContact->id);
+            }
+            $response = $responseQuery->latest()->first();
+
+            $answerRows = $response
+                ? SurveyAnswer::where('survey_response_id', $response->id)->get()
+                : collect();
+            $answeredIds = $answerRows
+                ->pluck('survey_question_id')
+                ->filter()
+                ->merge($answerRows->pluck('question_id'))
+                ->unique()
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            $answerMap = SurveySkipLogic::mapFromAnswerModels($answerRows);
+            $questions = $campaign->survey->questions->sortBy('order')->values();
+            $visible = SurveySkipLogic::visible($questions, $answerMap);
+            $totalQuestions = $visible->count();
+            $answeredQuestions = $visible->filter(fn ($question) => in_array((int) $question->id, $answeredIds, true))->count();
 
             $progress = $totalQuestions > 0 ? ($answeredQuestions / $totalQuestions) * 100 : 0;
 
@@ -1110,17 +1186,16 @@ class SurveyExecutor
      */
     public function survey_complete($arguments)
     {
-        $campaignId = $arguments['campaign_id'] ?? null;
-        $contactId = $arguments['contact_id'] ?? null;
+        $ctx = $this->takingContext($arguments);
+        $campaignId = $ctx['campaign_id'];
+        $contactId = $ctx['contact_id'];
         
         if (!$campaignId || !$contactId) {
             return ['success' => false, 'error' => 'Campaign ID and Contact ID are required'];
         }
 
         try {
-            $surveyContact = SurveyContact::where('survey_campaign_id', $campaignId)
-                ->where('contact_id', $contactId)
-                ->first();
+            $surveyContact = $this->findCampaignSurveyContact($campaignId, $contactId, $ctx['campaign_contact_id']);
 
             if (!$surveyContact) {
                 return ['success' => false, 'error' => 'Contact not found in this campaign'];
@@ -1145,6 +1220,13 @@ class SurveyExecutor
 
             // Update contact status to completed
             $surveyContact->update(['status' => 'completed']);
+
+            $campaign = SurveyCampaign::find($campaignId);
+            if ($campaign) {
+                app(\App\Services\SurveyResponseCompletionService::class)->queue($surveyResponse->fresh());
+                app(\App\Services\SurveyCampaignCompletionService::class)->syncStatus($campaign);
+                app(\App\Services\SurveyCampaignCompletionService::class)->queue($campaign);
+            }
 
             return ['success' => true, 'message' => 'Survey completed successfully'];
         } catch (Exception $e) {
@@ -1200,5 +1282,642 @@ class SurveyExecutor
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    /**
+     * List the given user's directory contacts (defaults to the acting user).
+     */
+    public function survey_user_contacts_list($arguments)
+    {
+        try {
+            $owner = $this->contactOwner($arguments['user_id'] ?? null);
+            $contacts = $this->userContactsQuery($owner)->orderBy('id')->limit(200)->get()
+                ->map(fn (Contact $contact) => $this->flattenUserContact($contact))
+                ->values();
+
+            return ['success' => true, 'user_id' => $owner->id, 'data' => $contacts];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Search a user's directory contacts so they can be added to a campaign.
+     */
+    public function survey_user_contacts_search($arguments)
+    {
+        $term = trim((string) ($arguments['search_term'] ?? $arguments['q'] ?? ''));
+        if ($term === '') {
+            return ['success' => false, 'error' => 'search_term is required'];
+        }
+
+        try {
+            $owner = $this->contactOwner($arguments['user_id'] ?? null);
+            $type = $arguments['search_type'] ?? 'all';
+            $query = $this->userContactsQuery($owner);
+
+            if ($type === 'email') {
+                $query->where('email', 'like', "%{$term}%");
+            } elseif ($type === 'phone') {
+                $query->where('phone', 'like', "%{$term}%");
+            } elseif ($type === 'name') {
+                $query->whereHas('contactGroups', function ($q) use ($term) {
+                    $q->where('name', 'like', "%{$term}%");
+                });
+            } else {
+                $query->where(function ($q) use ($term) {
+                    $q->where('email', 'like', "%{$term}%")
+                        ->orWhere('phone', 'like', "%{$term}%")
+                        ->orWhereHas('contactGroups', function ($inner) use ($term) {
+                            $inner->where('name', 'like', "%{$term}%");
+                        });
+                });
+            }
+
+            $contacts = $query->limit(50)->get()
+                ->map(fn (Contact $contact) => $this->flattenUserContact($contact))
+                ->values();
+
+            return ['success' => true, 'user_id' => $owner->id, 'data' => $contacts];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Create (or attach) a contact in a user's directory so it can be added to a campaign.
+     */
+    public function survey_user_contacts_create($arguments)
+    {
+        $name = trim((string) ($arguments['name'] ?? ''));
+        $email = isset($arguments['email']) ? trim((string) $arguments['email']) : null;
+        $phone = isset($arguments['phone']) ? trim((string) $arguments['phone']) : null;
+        $email = $email !== '' ? $email : null;
+        $phone = $phone !== '' ? $phone : null;
+
+        if ($name === '') {
+            return ['success' => false, 'error' => 'name is required'];
+        }
+        if (!$email && !$phone) {
+            return ['success' => false, 'error' => 'Provide email or phone'];
+        }
+
+        try {
+            $owner = $this->contactOwner($arguments['user_id'] ?? null);
+            $contact = $this->findOrCreateUserContact($owner, $email, $phone, $name);
+            $created = $contact->wasRecentlyCreated;
+
+            ContactGroup::where('contact_id', $contact->id)
+                ->where('groupable_type', User::class)
+                ->where('groupable_id', $owner->id)
+                ->update(['name' => $name]);
+
+            $contact = $this->userContactsQuery($owner)->where('id', $contact->id)->first() ?: $contact;
+
+            return [
+                'success' => true,
+                'user_id' => $owner->id,
+                'created' => $created,
+                'data' => $this->flattenUserContact($contact),
+            ];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Send a survey to one person: creates a one-shot campaign, adds the contact, returns a take link.
+     */
+    public function survey_oneshot_send($arguments)
+    {
+        $surveyId = $arguments['survey_id'] ?? null;
+        if (!$surveyId) {
+            return ['success' => false, 'error' => 'Survey ID is required'];
+        }
+
+        try {
+            $user = $this->actorUser();
+            $survey = Survey::find($surveyId);
+            if (!$survey) {
+                return ['success' => false, 'error' => 'Survey not found'];
+            }
+            if ($denied = $this->denyForeignSurvey($survey)) {
+                return $denied;
+            }
+
+            $contactIds = $this->parseContactIds($arguments['contact_id'] ?? $arguments['contact_ids'] ?? []);
+            $email = $arguments['email'] ?? null;
+            $phone = $arguments['phone'] ?? null;
+            $name = $arguments['name'] ?? null;
+
+            if ($contactIds) {
+                $contact = Contact::find($contactIds[0]);
+                if (!$contact) {
+                    return ['success' => false, 'error' => 'Contact not found'];
+                }
+            } elseif ($email || $phone) {
+                $contact = $this->findOrCreateUserContact($user, $email, $phone, $name);
+            } else {
+                return ['success' => false, 'error' => 'Provide contact_id, email, or phone'];
+            }
+
+            $label = $name
+                ?: $contact->contactGroups()->where('groupable_type', User::class)->where('groupable_id', $user->id)->value('name')
+                ?: $contact->email
+                ?: $contact->phone
+                ?: ('Contact #'.$contact->id);
+
+            $campaign = $this->makeCampaign($survey, [
+                'survey_id' => $survey->id,
+                'name' => 'One-shot: '.$label,
+                'description' => $arguments['description'] ?? 'Single-recipient survey send',
+                'status' => 'active',
+                'kind' => 'oneshot',
+                'created_by' => $user->id,
+            ]);
+
+            if ($survey->status === 'draft') {
+                $survey->update(['status' => 'active']);
+            }
+
+            $surveyContact = $this->addContactToCampaign($campaign, $contact, $user, $label);
+            $invite = $this->sendTakeInvite($campaign->fresh('survey'), $surveyContact, ! empty($arguments['send_email']));
+
+            return [
+                'success' => true,
+                'data' => [
+                    'kind' => 'oneshot',
+                    'campaign_id' => $campaign->id,
+                    'campaign_name' => $campaign->name,
+                    'survey_id' => $survey->id,
+                    'survey_contact_id' => $surveyContact->id,
+                    'contact' => $this->flattenSurveyContact($surveyContact->fresh()->load('contactGroup.contact')),
+                    'url' => $invite['url'],
+                    'emailed' => $invite['emailed'],
+                ],
+            ];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Launch a campaign: publish the survey if needed, then email and/or call pending contacts.
+     */
+    public function survey_campaign_start($arguments)
+    {
+        $campaignId = $arguments['campaign_id'] ?? null;
+        if (! $campaignId) {
+            return ['success' => false, 'error' => 'Campaign ID is required'];
+        }
+
+        try {
+            $campaign = SurveyCampaign::with('survey')->find($campaignId);
+            if (! $campaign) {
+                return ['success' => false, 'error' => 'Campaign not found'];
+            }
+            $survey = $campaign->survey ?: Survey::find($campaign->survey_id);
+            if (! $survey) {
+                return ['success' => false, 'error' => 'Survey not found'];
+            }
+            if ($survey->questions()->count() < 1) {
+                return ['success' => false, 'error' => 'Add at least one question before starting this campaign'];
+            }
+
+            if ($survey->status === 'draft') {
+                $survey->update(['status' => 'active']);
+            }
+            if ($campaign->status !== 'active') {
+                $campaign->update(['status' => 'active']);
+            }
+
+            $channel = strtolower(trim((string) ($arguments['channel'] ?? $campaign->invite_channel ?? '')));
+            if (! in_array($channel, ['email', 'sms', 'phone'], true)) {
+                $channel = '';
+            }
+
+            if ($channel !== '') {
+                $sendEmail = $channel === 'email' || $this->truthy($arguments['send_email'] ?? false);
+                $sendSms = $channel === 'sms' || $this->truthy($arguments['send_sms'] ?? false);
+                $sendPhone = $channel === 'phone' || $this->truthy($arguments['send_phone'] ?? false);
+            } else {
+                $sendEmail = array_key_exists('send_email', $arguments)
+                    ? $this->truthy($arguments['send_email'])
+                    : true;
+                $sendSms = $this->truthy($arguments['send_sms'] ?? false);
+                $sendPhone = array_key_exists('send_phone', $arguments)
+                    ? $this->truthy($arguments['send_phone'])
+                    : false;
+            }
+            $style = strtolower(trim((string) ($arguments['style'] ?? 'casual')));
+            if (! in_array($style, ['casual', 'formal'], true)) {
+                $style = 'casual';
+            }
+
+            if (! $sendEmail && ! $sendSms && ! $sendPhone) {
+                return ['success' => false, 'error' => 'Set channel to email, sms, or phone'];
+            }
+            if ($sendPhone && ! $survey->resolveCallAssistant()) {
+                return ['success' => false, 'error' => 'Pick a survey call assistant on the survey page before calling contacts'];
+            }
+
+            $pending = SurveyContact::query()
+                ->where('survey_campaign_id', $campaign->id)
+                ->where('status', 'pending')
+                ->with(['contactGroup.contact'])
+                ->get();
+
+            if ($pending->isEmpty()) {
+                return [
+                    'success' => true,
+                    'data' => [
+                        'campaign_id' => $campaign->id,
+                        'survey_id' => $survey->id,
+                        'survey_published' => $survey->status === 'active',
+                        'sent' => [],
+                        'skipped' => [],
+                        'message' => 'Campaign is active, but there are no pending contacts to send to.',
+                    ],
+                ];
+            }
+
+            $sent = [];
+            $skipped = [];
+            foreach ($pending as $surveyContact) {
+                $row = $this->flattenSurveyContact($surveyContact);
+                $errors = [];
+                $emailed = false;
+                $smsed = false;
+                $called = false;
+
+                if ($sendEmail) {
+                    $invite = $this->sendTakeInvite($campaign, $surveyContact, true);
+                    $row['url'] = $invite['url'];
+                    $emailed = $invite['emailed'];
+                    $row['emailed'] = $emailed;
+                    if (! $emailed) {
+                        $errors[] = $invite['error'] ?: 'No email address';
+                    }
+                } else {
+                    $row['emailed'] = false;
+                }
+
+                if ($sendSms) {
+                    $sms = $this->sendTakeSms($campaign, $surveyContact, $row['url'] ?? null);
+                    $row['url'] = $sms['url'];
+                    $smsed = $sms['smsed'];
+                    $row['smsed'] = $smsed;
+                    if (! $sms['smsed']) {
+                        $errors[] = $sms['error'] ?: 'SMS failed';
+                    }
+                } else {
+                    $row['smsed'] = false;
+                }
+
+                if ($sendPhone) {
+                    $call = $this->startCampaignCall($campaign, $surveyContact, $style);
+                    $called = $call['called'];
+                    $row['called'] = $called;
+                    $row['call_sid'] = $call['call_sid'] ?? null;
+                    $row['conversation_id'] = $call['conversation_id'] ?? null;
+                    if (! $called) {
+                        $errors[] = $call['error'] ?: 'Call failed';
+                    }
+                } else {
+                    $row['called'] = false;
+                }
+
+                $row = array_merge($row, $this->flattenSurveyContact($surveyContact->fresh()->load('contactGroup.contact')));
+                if ($emailed || $smsed || $called) {
+                    if ($errors) {
+                        $row['warnings'] = $errors;
+                    }
+                    $sent[] = $row;
+                } else {
+                    $row['error'] = implode('; ', $errors) ?: 'Nothing sent';
+                    $skipped[] = $row;
+                }
+            }
+
+            return [
+                'success' => true,
+                'data' => [
+                    'campaign_id' => $campaign->id,
+                    'campaign_name' => $campaign->name,
+                    'survey_id' => $survey->id,
+                    'survey_published' => true,
+                    'sent' => $sent,
+                    'skipped' => $skipped,
+                ],
+            ];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    private function actorUser(): User
+    {
+        $user = $this->user ?: Auth::user();
+        if (!$user) {
+            throw new Exception('User is required');
+        }
+
+        return $user;
+    }
+
+    private function contactOwner($userId): User
+    {
+        $actor = $this->actorUser();
+        if (!$userId || (int) $userId === (int) $actor->id) {
+            return $actor;
+        }
+        if (!($actor->isAdmin() || (int) $actor->id === 1)) {
+            throw new Exception('Only admins can search another user\'s contacts');
+        }
+        $owner = User::find($userId);
+        if (!$owner) {
+            throw new Exception('User not found');
+        }
+
+        return $owner;
+    }
+
+    private function userContactsQuery(User $owner)
+    {
+        return Contact::whereHas('contactGroups', function ($query) use ($owner) {
+            $query->where('groupable_type', User::class)
+                ->where('groupable_id', $owner->id)
+                ->where('type', '!=', 'deleted');
+        })->with(['contactGroups' => function ($query) use ($owner) {
+            $query->where('groupable_type', User::class)
+                ->where('groupable_id', $owner->id);
+        }]);
+    }
+
+    private function flattenUserContact(Contact $contact): array
+    {
+        $group = $contact->contactGroups->first();
+
+        return [
+            'contact_id' => $contact->id,
+            'name' => $group?->name ?: $contact->email ?: $contact->phone,
+            'email' => $contact->email,
+            'phone' => $contact->phone,
+        ];
+    }
+
+    private function flattenSurveyContact(SurveyContact $row): array
+    {
+        $group = $row->contactGroup;
+        $contact = $group?->contact;
+
+        return [
+            'survey_contact_id' => $row->id,
+            'contact_id' => $contact?->id ?: $group?->contact_id,
+            'name' => $group?->name ?: $contact?->email ?: $contact?->phone,
+            'email' => $contact?->email,
+            'phone' => $contact?->phone,
+            'status' => $row->status,
+            'invite_channel' => $row->invite_channel,
+            'sent_at' => $row->sent_at,
+            'completed_at' => $row->completed_at,
+        ];
+    }
+
+    private function truthy($value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_numeric($value)) {
+            return (int) $value === 1;
+        }
+
+        return in_array(strtolower(trim((string) $value)), ['1', 'true', 'yes', 'on'], true);
+    }
+
+    private function parseContactIds($value): array
+    {
+        if (is_array($value)) {
+            return array_values(array_filter(array_map('intval', $value)));
+        }
+        if (is_numeric($value)) {
+            return [(int) $value];
+        }
+        if (is_string($value) && trim($value) !== '') {
+            $decoded = json_decode($value, true);
+            if (is_array($decoded)) {
+                return array_values(array_filter(array_map('intval', $decoded)));
+            }
+
+            return array_values(array_filter(array_map('intval', preg_split('/[,\s]+/', $value))));
+        }
+
+        return [];
+    }
+
+    private function findOrCreateUserContact(User $user, ?string $email, ?string $phone, ?string $name): Contact
+    {
+        $email = $email ? trim($email) : null;
+        $phone = $phone ? trim($phone) : null;
+        if (!$email && !$phone) {
+            throw new Exception('Either email or phone must be provided');
+        }
+
+        $contact = null;
+        if ($email) {
+            $contact = Contact::where('email', $email)->first();
+        }
+        if (!$contact && $phone) {
+            $contact = Contact::where('phone', $phone)->first();
+        }
+        if (!$contact) {
+            $contact = Contact::create([
+                'user_id' => $user->id,
+                'email' => $email,
+                'phone' => $phone,
+                'opt_in_at' => now(),
+            ]);
+        }
+
+        ContactGroup::firstOrCreate(
+            [
+                'contact_id' => $contact->id,
+                'groupable_type' => User::class,
+                'groupable_id' => $user->id,
+            ],
+            [
+                'name' => $name ?: ($contact->email ?: $contact->phone),
+                'type' => 'contact',
+                'allowed_to_contact' => true,
+            ]
+        );
+
+        return $contact;
+    }
+
+    private function addContactToCampaign(SurveyCampaign $campaign, Contact $contact, User $user, ?string $name = null): SurveyContact
+    {
+        $userContactGroup = ContactGroup::firstOrCreate(
+            [
+                'contact_id' => $contact->id,
+                'groupable_type' => User::class,
+                'groupable_id' => $user->id,
+            ],
+            [
+                'name' => $name ?: ($contact->email ?: $contact->phone),
+                'type' => 'contact',
+                'allowed_to_contact' => true,
+            ]
+        );
+
+        $campaignContactGroup = ContactGroup::firstOrCreate(
+            [
+                'contact_id' => $contact->id,
+                'groupable_type' => SurveyCampaign::class,
+                'groupable_id' => $campaign->id,
+            ],
+            [
+                'name' => $name ?: $userContactGroup->name,
+                'type' => 'survey_contact',
+                'allowed_to_contact' => true,
+            ]
+        );
+
+        return SurveyContact::firstOrCreate(
+            [
+                'survey_campaign_id' => $campaign->id,
+                'contact_group_id' => $campaignContactGroup->id,
+            ],
+            ['status' => 'pending']
+        );
+    }
+
+    private function startCampaignCall(SurveyCampaign $campaign, SurveyContact $surveyContact, string $style): array
+    {
+        $user = $this->actorUser();
+        Auth::setUser($user);
+        $request = Request::create(
+            '/api/survey-campaigns/'.$campaign->id.'/contacts/'.$surveyContact->id.'/start-survey',
+            'POST',
+            ['style' => $style]
+        );
+        $request->setUserResolver(fn () => $user);
+        $response = app(SurveyCampaignController::class)->startSurvey($request, $campaign, $surveyContact);
+        $body = json_decode($response->getContent(), true) ?: [];
+        if ($response->getStatusCode() >= 400) {
+            return [
+                'called' => false,
+                'error' => $body['message'] ?? $body['error'] ?? 'Failed to start survey call',
+            ];
+        }
+        $data = is_array($body['data'] ?? null) ? $body['data'] : [];
+
+        return [
+            'called' => true,
+            'call_sid' => $data['call_sid'] ?? null,
+            'conversation_id' => $data['conversation_id'] ?? null,
+            'error' => null,
+        ];
+    }
+
+    private function sendTakeInvite(SurveyCampaign $campaign, SurveyContact $surveyContact, bool $sendEmail): array
+    {
+        $surveyContact->loadMissing(['contactGroup.contact', 'campaign.survey']);
+        $survey = $campaign->survey ?: $surveyContact->campaign?->survey;
+        $contact = $surveyContact->contactGroup?->contact ?? $surveyContact->contact;
+        $url = $this->issueTakeUrl($surveyContact);
+        $emailed = false;
+        $error = null;
+
+        if ($sendEmail) {
+            $email = $contact?->email;
+            $label = $surveyContact->contactGroup?->name
+                ?: $contact?->email
+                ?: $contact?->phone
+                ?: ('Contact #'.($contact?->id ?: $surveyContact->id));
+            if (! $email) {
+                $error = 'This contact has no email address.';
+            } else {
+                try {
+                    Mail::send('emails.survey-invite', [
+                        'surveyTitle' => $survey?->title ?: 'Survey',
+                        'surveyDescription' => $survey?->description,
+                        'contactName' => $label,
+                        'url' => $url,
+                    ], function ($message) use ($email, $survey) {
+                        $message->to($email)->subject(($survey?->title ?: 'Survey').' — please respond');
+                    });
+                    $emailed = true;
+                    $this->rememberInvite($surveyContact, 'email');
+                } catch (\Throwable $e) {
+                    $error = $e->getMessage();
+                }
+            }
+        }
+
+        return [
+            'url' => $url,
+            'emailed' => $emailed,
+            'error' => $error,
+        ];
+    }
+
+    private function sendTakeSms(SurveyCampaign $campaign, SurveyContact $surveyContact, ?string $url = null): array
+    {
+        $surveyContact->loadMissing(['contactGroup.contact', 'campaign.survey']);
+        $survey = $campaign->survey ?: $surveyContact->campaign?->survey;
+        $contact = $surveyContact->contactGroup?->contact ?? $surveyContact->contact;
+        $url = $url ?: $this->issueTakeUrl($surveyContact);
+        $phone = $contact?->phone;
+        if (! $phone) {
+            return ['url' => $url, 'smsed' => false, 'error' => 'This contact has no phone number.'];
+        }
+        $title = $survey?->title ?: 'Survey';
+        $sent = Twilio::sendSms($phone, $title.' — please respond: '.$url);
+        if (empty($sent['success'])) {
+            return ['url' => $url, 'smsed' => false, 'error' => $sent['error'] ?? 'SMS failed'];
+        }
+        $this->rememberInvite($surveyContact, 'sms');
+
+        return ['url' => $url, 'smsed' => true, 'error' => null];
+    }
+
+    private function rememberInvite(SurveyContact $surveyContact, string $channel): void
+    {
+        $payload = [];
+        if (! $surveyContact->invite_channel) {
+            $payload['invite_channel'] = $channel;
+        }
+        if ($surveyContact->status === 'pending') {
+            $payload['status'] = 'sent';
+            $payload['sent_at'] = now();
+        } elseif (! $surveyContact->sent_at) {
+            $payload['sent_at'] = now();
+        }
+        if ($payload) {
+            $surveyContact->update($payload);
+        }
+    }
+
+    private function issueTakeUrl(SurveyContact $surveyContact): string
+    {
+        $token = Str::random(48);
+        Cache::put('survey_take:'.$token, $surveyContact->id, now()->addDays(45));
+
+        return rtrim((string) config('app.url'), '/').'/app/s/'.$token;
+    }
+
+    private function denyForeignSurvey(?Survey $survey): ?array
+    {
+        if (! $survey) {
+            return ['success' => false, 'error' => 'Survey not found'];
+        }
+        $user = $this->user;
+        if ($user && ($user->isAdmin() || (int) $user->id === 1 || (int) $survey->created_by === (int) $user->id)) {
+            return null;
+        }
+
+        return ['success' => false, 'error' => 'You cannot open this survey.'];
     }
 } 

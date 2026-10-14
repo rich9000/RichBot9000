@@ -2,40 +2,78 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\TokenBudgetExceeded;
 use App\Models\AiModel;
 use App\Models\Assistant;
 use App\Models\Pipeline;
 use App\Models\Stage;
-use App\Services\OpenAIAssistant;
-use App\Services\ToolExecutor;
+use App\Services\AssistantChatService;
+use App\Services\ConversationPathTextRunner;
+use App\Services\TokenBudget;
+use App\Services\Tools\CatalogAccess;
 use Illuminate\Http\Request;
 use App\Services\ConversationManager;
 use App\Models\Conversation;
+use App\Models\UsageEvent;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class ConversationController extends Controller
 {
-    protected ConversationManager $conversationManager;
-
-    /**
-     * Inject the ConversationManager service.
-     *
-     * @param ConversationManager $conversationManager
-     */
-    public function __construct(ConversationManager $conversationManager)
-    {
-        $this->conversationManager = $conversationManager;
+    public function __construct(
+        protected ConversationManager $conversationManager,
+        protected AssistantChatService $chatService,
+        protected ConversationPathTextRunner $pathRunner,
+    ) {
     }
 
 
 
 
+    public function signalRelay(Request $request, $id)
+    {
+        $conversation = Conversation::findOrFail($id);
+        $this->authorize('update', $conversation);
+
+        $relay = app(\App\Services\SignalRelay::class);
+        if ($request->boolean('attached')) {
+            $relay->attach($conversation);
+        } else {
+            $relay->detach($conversation);
+        }
+
+        return response()->json([
+            'signal_relay' => (bool) $conversation->fresh()->signal_relay,
+            'signal_room' => (string) config('signal.group_name'),
+        ]);
+    }
+
+    private function relayTypedMessage(Conversation $conversation, string $message, $user): void
+    {
+        if (! $conversation->signal_relay) {
+            return;
+        }
+
+        try {
+            app(\App\Services\SignalRelay::class)->relayOutbound(
+                $conversation,
+                $message,
+                (string) ($user->name ?? config('signal.sender_name'))
+            );
+        } catch (\RuntimeException $e) {
+            $conversation->addMessage('assistant', 'Could not send to RichBot9000Admin. '.$e->getMessage());
+        }
+    }
+
     // Fetch a specific assistant by ID
     public function show($id)
     {
-        $conversation = Conversation::with(['assistant', 'pipeline', 'model'])
+        $conversation = Conversation::with(['assistant', 'pipeline', 'model', 'orchestrator:id,name,slug,is_default', 'aiJob.steps.assistant:id,name', 'aiJob.playbook:id,name,slug'])
             ->findOrFail($id);
+
+        $this->authorize('view', $conversation);
 
 
         $model = AiModel::find($conversation->model_id);
@@ -45,14 +83,32 @@ class ConversationController extends Controller
             'title' => $conversation->title,
             'type' => $conversation->type,
             'status' => $conversation->status,
+            'signal_relay' => (bool) $conversation->signal_relay,
+            'signal_room' => (string) config('signal.group_name'),
             'model' => $model ? "{$model->type}: {$model->name}" : null,
 
             'assistant' => $conversation->assistant ? $conversation->assistant->name : null,
+            'assistant_id' => $conversation->assistant_id,
+            'orchestrator_id' => $conversation->orchestrator_id,
+            'orchestrator' => $conversation->orchestrator ? [
+                'id' => $conversation->orchestrator->id,
+                'name' => $conversation->orchestrator->name,
+                'slug' => $conversation->orchestrator->slug,
+                'is_default' => (bool) $conversation->orchestrator->is_default,
+            ] : null,
+            'conversation_path_id' => $conversation->conversation_path_id,
             'pipeline' => $conversation->pipeline ? $conversation->pipeline->name : null,
             'active_tools' => $conversation->active_tools ?? [],
             'system_message' => $conversation->system_messages,
             'created_at' => $conversation->created_at,
             'updated_at' => $conversation->updated_at,
+            'ai_job' => app(\App\Services\AiJobService::class)->present($conversation->aiJob ?: app(\App\Services\AiJobService::class)->forConversation($conversation)),
+            'usage' => (UsageEvent::statsForConversationIds([$conversation->id])[$conversation->id] ?? [
+                'tokens' => 0,
+                'audio_ms' => 0,
+                'images' => 0,
+                'events' => 0,
+            ]),
         ]);
     }
 
@@ -154,16 +210,25 @@ class ConversationController extends Controller
 
     public function createAssistantConversation(Request $request, Assistant $assistant)
     {
-
+        $user = $request->user();
+        if ($user && ! CatalogAccess::mayUseAssistant($user, $assistant)) {
+            abort(403, 'You cannot start a chat with this assistant.');
+        }
 
         try {
-
             $conversation = Conversation::create([
                 'title' => $assistant->name,
-                'assistant_id'=>$assistant->id,
-                //'stage_id' => $stage->id,
+                'assistant_id' => $assistant->id,
+                'user_id' => $user?->id,
+                'type' => 'chat',
+                'status' => 'active',
+                'model_id' => $assistant->model_id,
                 'system_message' => $assistant->system_message,
             ]);
+
+            if ($assistant->system_message) {
+                $conversation->addMessage('system', $assistant->system_message);
+            }
 
             return response()->json([
                 'success' => true,
@@ -171,7 +236,6 @@ class ConversationController extends Controller
                 'conversation' => $conversation,
                 'message' => 'Conversation created successfully',
             ]);
-
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
@@ -180,6 +244,34 @@ class ConversationController extends Controller
         }
     }
 
+    public function createPathConversation(Request $request, $id)
+    {
+        $path = \App\Models\ConversationPath::findOrFail($id);
+        if (!$this->pathRunner->isChatCapable($path)) {
+            return response()->json([
+                'success' => false,
+                'error' => 'This conversation path has no assistant node, so it cannot run as text chat. Use it for a voice call instead.',
+            ], 422);
+        }
+
+        try {
+            $conversation = $this->pathRunner->startChat($request->user(), $path);
+            $messages = $conversation->messages()->orderBy('created_at')->get();
+
+            return response()->json([
+                'success' => true,
+                'conversation_id' => $conversation->id,
+                'conversation' => $conversation,
+                'messages' => $messages,
+                'message' => 'Path chat started',
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Failed to start path chat: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
 
     public function createConversation(Request $request)
     {
@@ -232,14 +324,9 @@ class ConversationController extends Controller
      * @param Request $request
      * @return \Illuminate\Http\JsonResponse
      */
-    public function sendMessage(Request $request,$id = null)
+    public function sendMessage(Request $request, $id = null)
     {
-
-        $conversationId = ($id) ? $id : $request->input('conversation_id');
-
-
-
-        //$conversationId = $request->input('conversation_id');
+        $conversationId = $id ?: $request->input('conversation_id');
         $userMessage = $request->input('message');
 
         if (!$conversationId || !$userMessage) {
@@ -250,284 +337,313 @@ class ConversationController extends Controller
         }
 
         try {
-
             $conversation = Conversation::find($conversationId);
-
-            $conversation->addMessage('user', $userMessage);
-
-            $messages = $conversation->messages()->orderBy('created_at')->get();
-
-            if($conversation->pipeline){
-
-                if(!$conversation->stage){
-
-                    $stage = Stage::where('pipeline_id',$conversation->pipeline->id)->orderBy('order')->first();
-                    $conversation->stage_id = $stage->id;
-                    $conversation->save();
-
-                } else {
-
-                    $stage = $conversation->stage;
-
-                }
-
-
-
-
-                if($stage->assistants()->count() == 0){
-
-                    return response()->json([
-                        'success' => true,
-                        'status' => 'fail',
-                        'message' => 'Failed to find assistant.',
-                    ]);
-
-                }
-
-                $assistant =  $stage->assistants()->first();
-                $conversation->assistant_id = $assistant->id;
-                $conversation->save();
-
-                Log::info("########### Stage: $stage->name");
-
-            } else if($conversation->assistant) {
-
-                $assistant = $conversation->assistant;
-
-
+            if (!$conversation) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Conversation not found',
+                ], 404);
             }
 
-                $openai = new OpenAIAssistant();
-
-                $system_messages_array = $conversation->messages()->where('role' ,'system')->orderBy('created_at')->pluck('content')->toArray();
-
-                $system_message = implode("\n\n",$system_messages_array);
-
-                $thread_id = $openai->create_thread($system_message,'user');
-
-                $messages_array = $conversation->messages()->where('role','!=' ,'system')->orderBy('created_at')->get();
-
-                if($conversation->stage){
-
-                    if($conversation->stage->files){
-
-
-
-                        foreach ($conversation->stage->files as $file){
-
-
-                            if (!Storage::exists($file['file_path'])) {
-                                return response()->json(['error' => 'File not found'], 404);
-                            }
-
-                            $fileContents = Storage::get($file['file_path']);
-                            $mimeType = Storage::mimeType($file['file_path']);
-
-                            $content = "Here is a file for additional context or information, use it to answer any questions.\n{$file['file_path']}:\n$fileContents";
-
-                            Log::info($content);
-
-
-                            $openai->add_message($thread_id, $content, 'user');
-
-                        }
-                       // dd($conversation->stage->files);
-
-                    }
-
-                }
-
-                foreach ($messages_array as $message){
-
-                    $openai->add_message($thread_id, $message->content, $message->role);
-
-                }
-
-                $assistant_id  = $conversation->assistant->createOpenAiAssistant($system_message);
-
-                if(!is_string($assistant_id)){
-
-                    Log::info(json_encode($assistant_id,true));
-
-                }
-
-                $run_id = $openai->create_run($thread_id, $assistant_id);
-
-                $retryDelay = 2;
-                $retryCount = 2;
-                $maxRetries = 2;
-
-                do {
-
-                    sleep($retryDelay);
-
-                    try {
-                        $run = $openai->get_run($thread_id, $run_id);
-                    } catch (\Exception $e) {
-                        Log::error("Error retrieving run (attempt $retryCount): " . $e->getMessage());
-                        if (++$retryCount > $maxRetries) {
-                            throw $e;
-                        }
-                        continue;
-                    }
-
-                    if ($run['status'] == 'requires_action') {
-
-                        $optional_object = new ToolExecutor();
-                        $outputs = [];
-
-                        $calls = $run['required_action']['submit_tool_outputs']['tool_calls'];
-                        foreach ($calls as $call) {
-
-                            $method_name = $call['function']['name'];
-
-                            if ($method_name == 'stage_complete') {
-
-
-                                if ($assistant->successTool && $method_name == $stage->successTool->name) {
-
-                                    echo "%%%%%%% Stage Success Tool Called, Last Loop  %%%%%%\n\n";
-
-                                    $stage_success_called = true;
-                                    $outputs[] = [
-                                        'tool_call_id' => $call['id'],
-                                        'output' => json_encode(['message' => 'stage complete'])
-                                    ];
-
-
-                                }
-
-                                continue;
-
-                            }
-                            if ($method_name == 'submit_context') {
-
-                                $content = $method_args['content'] ?? '';
-
-                                $outputs[] = [
-                                    'tool_call_id' => $call['id'],
-                                    'output' => json_encode(['content' => $content])
-                                ];
-
-                                //var_dump($method_args);
-
-                                $conversation->addMessage('context', $content);
-
-                                if ($assistant->successTool && $method_name == $assistant->successTool->name) {
-
-                                    echo "%%%%%%% Success Tool Called, Last Loop  %%%%%%\n\n";
-                                    $success_called = true;
-                                }
-                                continue;
-
-                            }
-
-                            if ($method_name == 'add_context_message') {
-
-                                $outputs[] = [
-                                    'tool_call_id' => $call['id'],
-                                    'output' => json_encode(['context', $method_args['context']])
-                                ];
-                                //   var_dump($method_args);
-                                $conversation->addMessage('context', $method_args['context']);
-                                if ($assistant->successTool && $method_name == $assistant->successTool->name) {
-                                    echo "%%%%%%% Success Tool Called, Last Loop  %%%%%%\n\n";
-                                    $success_called = true;
-                                }
-
-                                continue;
-
-                            }
-
-
-                            $method_args = json_decode($call['function']['arguments'], true);
-                            $callable = $optional_object ?
-                                [$optional_object, $method_name] : $method_name;
-
-                            Log::info("OpenAIAssistant $method_name " . class_basename($optional_object) . json_encode($call) . print_r($method_args, true));
-
-                            if (is_callable($callable)) {
-
-                                $data = call_user_func($callable, $method_args);
-
-                                $conversation->addMessage('assistant', json_encode($data));
-
-                                $outputs[] = [
-                                    'tool_call_id' => $call['id'],
-                                    'output' => json_encode($data)
-                                ];
-
-                               Log::info("$method_name -> " . print_r($method_args, true));
-                               Log::info("$method_name Outputs -> " . print_r($outputs, true));
-
-
-                                if ($assistant->successTool && $method_name == $assistant->successTool->name && $data['status'] == 'success') {
-                                    Log::info("%%%%%%% Success Tool Called, Last Loop  %%%%%%\n\n");
-
-                                    $assistant_success_called = true;
-
-
-                                }
-                                if ($conversation->stage && $conversation->stage->successTool && $method_name == $conversation->stage->successTool->name && $data['status'] == 'success') {
-
-                                    Log::info("%%%%%%% Stage Success Tool Called, Last Loop  %%%%%%\n\n");
-
-                                    $stage_success_called = true;
-                                    $stage = $conversation->getNextStage();
-                                    $conversation->stage_id = $stage->id;
-                                    $conversation->save();
-
-                                }
-                                Log::info("endof calls loop");
-                            } else {
-                                throw new \Exception("Failed to execute tool: The $method_name you provided is not callable");
-                            }
-
-                            Log::info("endof calls loop");
-
-                        }
-
-                        Log::info("endof calls");
-
-                        $openai->submit_tool_outputs($thread_id, $run_id, $outputs);
-
-                        Log::info(json_encode($outputs));
-
-                    }
-
-                } while ($run['status'] != 'completed' && $run['status']  != 'failed');
-
-                $messages = $openai->list_thread_messages($thread_id);
-
-                Log::info(json_encode($messages,true));
-
-                if($messages[0]['content'][0]['type'] == 'text'){
-
-                    $message = $messages[0]['content'][0]['text']['value'];
-                    $role = $messages[0]['role'];
-                    $conversation->addMessage($role, $message);
-
-                }
-
-                $openai->delete_assistant($assistant_id);
-
-                $messages_array = $conversation->messages()->orderBy('created_at')->get();
-
-              //  dd($messages_array);
+            $this->authorize('update', $conversation);
+            if ($denied = $this->rejectReadOnly($conversation)) {
+                return $denied;
+            }
+            $actor = $request->user() ?? $conversation->user;
+            if ($denied = $this->rejectTokenBudget($actor)) {
+                return $denied;
+            }
+            $conversation->addMessage('user', $userMessage);
+            $this->relayTypedMessage($conversation, (string) $userMessage, $request->user() ?? $conversation->user);
+
+            [$assistant, $stage] = $this->resolveTurnAssistant($conversation);
+
+            if (!$assistant) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'This conversation has no assistant.',
+                ], 422);
+            }
+
+            $this->chatService->runTurn(
+                $conversation,
+                $assistant,
+                $request->user() ?? $conversation->user,
+                $stage
+            );
+
+            $messagesArray = $conversation->messages()->orderBy('created_at')->get();
 
             return response()->json([
                 'success' => true,
                 'status' => 'success',
                 'conversation' => $conversation,
-                'messages' => $messages_array,
+                'messages' => $messagesArray,
+            ]);
+        } catch (TokenBudgetExceeded $e) {
+            return response()->json($e->toArray(), 402);
+        } catch (\Exception $e) {
+            Log::error('Failed to send message', [
+                'error' => $e->getMessage(),
             ]);
 
-        } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
                 'error' => 'Failed to send message: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    public function sendMessageStream(Request $request, $id = null)
+    {
+        $conversationId = $id ?: $request->input('conversation_id');
+        $userMessage = $request->input('message');
+        $continueJob = $request->boolean('continue_job');
+
+        if (!$conversationId || (!$userMessage && ! $continueJob)) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Missing required parameters: conversation_id, message',
+            ], 400);
+        }
+
+        $conversation = Conversation::find($conversationId);
+        if (!$conversation) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Conversation not found',
+            ], 404);
+        }
+
+        $this->authorize('update', $conversation);
+        if ($denied = $this->rejectReadOnly($conversation)) {
+            return $denied;
+        }
+        $user = $request->user() ?? $conversation->user;
+        if ($denied = $this->rejectTokenBudget($user)) {
+            return $denied;
+        }
+        $jobs = app(\App\Services\AiJobService::class);
+        if ($continueJob) {
+            if ($jobs->wantsContinue($conversation)) {
+                $jobs->injectBrief($conversation);
+            } else {
+                return response()->stream(function () use ($jobs, $conversation) {
+                    $job = $jobs->present($jobs->forConversation($conversation));
+                    echo 'data: ' . json_encode(['type' => 'job', 'job' => $job]) . "\n\n";
+                    echo 'data: ' . json_encode(['type' => 'done']) . "\n\n";
+                    flush();
+                }, 200, [
+                    'Content-Type' => 'text/event-stream; charset=UTF-8',
+                    'Cache-Control' => 'no-cache, no-transform',
+                    'X-Accel-Buffering' => 'no',
+                    'Connection' => 'keep-alive',
+                ]);
+            }
+        } else {
+            $conversation->addMessage('user', $userMessage);
+            $this->relayTypedMessage($conversation, (string) $userMessage, $user);
+            $direct = $this->chatService->directEasyReply($conversation, $user, (string) $userMessage);
+            if (is_string($direct) && $direct !== '') {
+                $conversation->addMessage('assistant', $direct);
+
+                return $this->streamPendingDeleteReply([
+                    'said' => $direct,
+                    'token' => '',
+                    'decision' => '',
+                ]);
+            }
+            $pendingReply = $this->chatService->acceptPendingDeleteReply($conversation->fresh(), $user, (string) $userMessage);
+            if ($pendingReply !== null) {
+                return $this->streamPendingDeleteReply($pendingReply);
+            }
+        }
+
+        [$assistant, $stage] = $this->resolveTurnAssistant($conversation);
+        if (!$assistant) {
+            return response()->json([
+                'success' => false,
+                'error' => 'This conversation has no assistant.',
+            ], 422);
+        }
+
+        $user = $request->user() ?? $conversation->user;
+        $continueOnly = $continueJob && app(\App\Services\AiJobService::class)->wantsContinue($conversation);
+
+        return response()->stream(function () use ($conversation, $assistant, $user, $stage, $continueOnly) {
+            @ini_set('output_buffering', 'off');
+            @ini_set('zlib.output_compression', false);
+            while (ob_get_level() > 0) {
+                @ob_end_flush();
+            }
+            ignore_user_abort(false);
+            try {
+                $emit = function (array $event) {
+                    echo 'data: ' . json_encode($event) . "\n\n";
+                    if (ob_get_level()) {
+                        @ob_flush();
+                    }
+                    flush();
+                };
+                if ($continueOnly) {
+                    $this->chatService->continueJobStream($conversation, $user, $stage, $emit);
+                } else {
+                    $this->chatService->runTurnStream(
+                        $conversation,
+                        $assistant,
+                        $user,
+                        $stage,
+                        $emit
+                    );
+                }
+            } catch (TokenBudgetExceeded $e) {
+                echo 'data: ' . json_encode($e->toStreamEvent()) . "\n\n";
+                flush();
+            } catch (\Throwable $e) {
+                Log::error('Failed to stream message', [
+                    'error' => $e->getMessage(),
+                ]);
+                echo 'data: ' . json_encode([
+                    'type' => 'error',
+                    'error' => $e->getMessage(),
+                ]) . "\n\n";
+                flush();
+            }
+        }, 200, [
+            'Content-Type' => 'text/event-stream; charset=UTF-8',
+            'Cache-Control' => 'no-cache, no-transform',
+            'X-Accel-Buffering' => 'no',
+            'Connection' => 'keep-alive',
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $pendingReply
+     */
+    protected function streamPendingDeleteReply(array $pendingReply)
+    {
+        return response()->stream(function () use ($pendingReply) {
+            @ini_set('output_buffering', 'off');
+            @ini_set('zlib.output_compression', false);
+            while (ob_get_level() > 0) {
+                @ob_end_flush();
+            }
+            if (($pendingReply['token'] ?? '') === '' && empty($pendingReply['message'])) {
+                echo 'data: ' . json_encode([
+                    'type' => 'delta',
+                    'content' => (string) ($pendingReply['said'] ?? ''),
+                ]) . "\n\n";
+                echo 'data: ' . json_encode(['type' => 'done']) . "\n\n";
+                flush();
+
+                return;
+            }
+            $payload = ['type' => 'tool', 'replace' => true];
+            if (! empty($pendingReply['message'])) {
+                $payload['message'] = $pendingReply['message'];
+            }
+            if (! empty($pendingReply['navigate'])) {
+                $payload['navigate'] = $pendingReply['navigate'];
+            }
+            echo 'data: ' . json_encode($payload) . "\n\n";
+            echo 'data: ' . json_encode([
+                'type' => 'confirm_resolved',
+                'token' => $pendingReply['token'] ?? '',
+                'decision' => $pendingReply['decision'] ?? '',
+            ]) . "\n\n";
+            echo 'data: ' . json_encode([
+                'type' => 'delta',
+                'content' => (string) ($pendingReply['said'] ?? ''),
+            ]) . "\n\n";
+            echo 'data: ' . json_encode(['type' => 'done']) . "\n\n";
+            flush();
+        }, 200, [
+            'Content-Type' => 'text/event-stream; charset=UTF-8',
+            'Cache-Control' => 'no-cache, no-transform',
+            'X-Accel-Buffering' => 'no',
+            'Connection' => 'keep-alive',
+        ]);
+    }
+
+    protected function resolveTurnAssistant(Conversation $conversation): array
+    {
+        $stage = null;
+        $assistant = null;
+
+        if ($conversation->pipeline) {
+            if (!$conversation->stage) {
+                $stage = Stage::where('pipeline_id', $conversation->pipeline->id)->orderBy('order')->first();
+                $conversation->stage_id = $stage?->id;
+                $conversation->save();
+            } else {
+                $stage = $conversation->stage;
+            }
+
+            if ($stage && $stage->assistants()->count() > 0) {
+                $assistant = $stage->assistants()->first();
+                $conversation->assistant_id = $assistant->id;
+                $conversation->save();
+            }
+        } elseif ($conversation->assistant) {
+            $assistant = $conversation->assistant;
+        } elseif ($conversation->conversation_path_id) {
+            $path = $conversation->conversationPath;
+            $assistantId = $path ? $this->pathRunner->firstAssistantId($path) : null;
+            $assistant = $assistantId ? Assistant::find($assistantId) : null;
+            if ($assistant) {
+                $conversation->assistant_id = $assistant->id;
+                $conversation->save();
+            }
+        }
+
+        return [$assistant, $stage];
+    }
+
+    public function startVoiceSession(Request $request, $id)
+    {
+        $conversation = Conversation::find($id);
+        if (!$conversation) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Conversation not found',
+            ], 404);
+        }
+
+        $this->authorize('update', $conversation);
+        if ($denied = $this->rejectReadOnly($conversation)) {
+            return $denied;
+        }
+        if (!$request->user()) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Sign in to talk.',
+            ], 401);
+        }
+        if ($denied = $this->rejectTokenBudget($request->user())) {
+            return $denied;
+        }
+        [$assistant] = $this->resolveTurnAssistant($conversation);
+        if (!$assistant) {
+            return response()->json([
+                'success' => false,
+                'error' => 'This conversation has no assistant to talk with.',
+            ], 422);
+        }
+
+        $ticket = Str::random(48);
+        Cache::put('voice_ticket:'.$ticket, [
+            'user_id' => $request->user()->id,
+            'conversation_id' => $conversation->id,
+            'assistant_id' => $assistant->id,
+        ], now()->addMinutes(2));
+
+        return response()->json([
+            'success' => true,
+            'ticket' => $ticket,
+            'assistant_id' => $assistant->id,
+            'conversation_id' => $conversation->id,
+            'ws_url' => 'wss://'.config('app.domain').':'.config('app.ws_port_alt').'/webclient/'.$assistant->id,
+        ]);
     }
 
     /**
@@ -675,21 +791,46 @@ class ConversationController extends Controller
                 $q->orderBy('created_at', 'desc')->limit(1);
             }]);
 
+            $user = $request->user();
+            if ($user && ($request->boolean('mine') || (!$user->isAdmin() && $user->id !== 1))) {
+                $query->where('user_id', $user->id);
+            }
+
             // Add filters if provided
-            if ($request->has('type')) {
+            if ($request->filled('type')) {
                 $query->where('type', $request->type);
+            }
+
+            if ($request->filled('assistant_id')) {
+                $query->where('assistant_id', $request->assistant_id);
             }
             
             if ($request->has('assistant_type')) {
                 $query->where('assistant_type', $request->assistant_type);
             }
 
+            if ($request->filled('q')) {
+                $needle = '%'.$request->string('q').'%';
+                $query->where(function ($inner) use ($needle) {
+                    $inner->where('title', 'like', $needle)
+                        ->orWhere('type', 'like', $needle)
+                        ->orWhereHas('assistant', function ($assistant) use ($needle) {
+                            $assistant->where('name', 'like', $needle);
+                        });
+                });
+            }
+
+            $perPage = min(50, max(10, (int) $request->input('per_page', 20)));
             $conversations = $query->orderBy('updated_at', 'desc')
-                ->paginate(20);
+                ->paginate($perPage);
+            $tokenStats = Conversation::tokenStatsForIds($conversations->getCollection()->pluck('id'));
+            $usageStats = UsageEvent::statsForConversationIds($conversations->getCollection()->pluck('id'));
 
             return response()->json([
                 'success' => true,
-                'conversations' => $conversations->map(function($conversation) {
+                'conversations' => $conversations->map(function($conversation) use ($tokenStats, $usageStats) {
+                    $usage = $tokenStats[$conversation->id] ?? ['messages' => 0, 'chars' => 0, 'tokens' => 0];
+                    $billed = $usageStats[$conversation->id] ?? ['tokens' => 0, 'audio_ms' => 0, 'images' => 0, 'events' => 0];
                     return [
                         'id' => $conversation->id,
                         'title' => $conversation->title,
@@ -703,7 +844,12 @@ class ConversationController extends Controller
                         ] : null,
                         'created_at' => $conversation->created_at,
                         'updated_at' => $conversation->updated_at,
-                        'status' => $conversation->status
+                        'status' => $conversation->status,
+                        'messages' => $usage['messages'],
+                        'tokens' => $usage['tokens'],
+                        'billed_tokens' => $billed['tokens'],
+                        'audio_ms' => $billed['audio_ms'],
+                        'images' => $billed['images'],
                     ];
                 }),
                 'pagination' => [
@@ -719,5 +865,28 @@ class ConversationController extends Controller
                 'error' => 'Failed to retrieve conversations: ' . $e->getMessage()
             ], 500);
         }
+    }
+
+    private function rejectReadOnly(Conversation $conversation): ?\Illuminate\Http\JsonResponse
+    {
+        if ($conversation->isTeleprompter()) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Teleprompter conversations are read-only.',
+            ], 422);
+        }
+
+        return null;
+    }
+
+    private function rejectTokenBudget($user): ?\Illuminate\Http\JsonResponse
+    {
+        try {
+            TokenBudget::assertCanSpend($user?->id);
+        } catch (TokenBudgetExceeded $e) {
+            return response()->json($e->toArray(), 402);
+        }
+
+        return null;
     }
 }

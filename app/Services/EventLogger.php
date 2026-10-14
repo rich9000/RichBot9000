@@ -22,7 +22,7 @@ class EventLogger
             'user_id' => Auth::id(), // Optional: Associate the event with the currently authenticated user
             'event_type' => $eventType,
             'description' => $description,
-            'data' => $data,
+            'data' => self::scrub($data),
             'loggable_type' => get_class($loggable),
             'loggable_id' => $loggable->id,
         ]);
@@ -34,9 +34,27 @@ class EventLogger
             //'user_id' => Auth::id(), // Optional: Associate the event with the currently authenticated user
             'event_type' => $eventType,
             'description' => $description,
-            'data' => $data,
+            'data' => self::scrub($data),
             //'loggable_type' => get_class($loggable),
             //'loggable_id' => $loggable->id,
         ]);
+    }
+
+    public static function scrub(array $data): array
+    {
+        $clean = [];
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $clean[$key] = self::scrub($value);
+                continue;
+            }
+            if (preg_match('/token|password|secret|ssl_key|api_key|authorization/i', (string) $key)) {
+                $clean[$key] = '[redacted]';
+                continue;
+            }
+            $clean[$key] = $value;
+        }
+
+        return $clean;
     }
 }

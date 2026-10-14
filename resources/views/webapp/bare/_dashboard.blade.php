@@ -4,7 +4,7 @@
         <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
                 <h5 class="mb-0">BareWebsocketServer</h5>
-                <small>Relay: <code>bare:assistant-v2</code> · Connect: <code>/dashboard/{room}?token={api_token}</code></small>
+                <small>Relay: <code>bare:assistant-v2</code> · systemd keep-alive · Connect: <code>/dashboard/{room}?token={api_token}</code></small>
             </div>
             <div class="d-flex align-items-center flex-wrap gap-2">
                 <span id="serverProcessBadge" class="badge bg-secondary">Checking...</span>
@@ -52,6 +52,10 @@
                 <div class="col-md-3">
                     <div class="text-muted small">Alternate serverv2</div>
                     <div id="serverV2Status">-</div>
+                </div>
+                <div class="col-md-3">
+                    <div class="text-muted small">Keep-alive</div>
+                    <div id="serverKeepAlive">-</div>
                 </div>
             </div>
             <div class="row g-3 mb-3">
@@ -637,6 +641,13 @@
         const v2El = document.getElementById('serverV2Status');
         if (v2El) {
             v2El.textContent = (data.serverv2 && data.serverv2.running) ? 'Running (port conflict risk)' : 'Not running';
+        }
+        const keepEl = document.getElementById('serverKeepAlive');
+        if (keepEl) {
+            const keep = data.supervisor || {};
+            keepEl.textContent = keep.keep_alive
+                ? 'systemd Restart=always'
+                : (keep.managed ? 'systemd unit installed, not enabled' : 'none');
         }
 
         const paths = config.connect_paths || {};

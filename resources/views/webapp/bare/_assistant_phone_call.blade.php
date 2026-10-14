@@ -276,6 +276,20 @@ const AssistantPhoneCall = {
             // Update status
             document.getElementById('callStatusText').textContent = 'Call in progress...';
 
+            if (typeof registerLiveSession === 'function') {
+                registerLiveSession({
+                    type: 'call',
+                    sectionId: 'assistant-phone-call-section',
+                    label: 'Phone call',
+                    status: 'In progress',
+                    onHangup: function () {
+                        if (window.phoneCallManager && typeof window.phoneCallManager.endCall === 'function') {
+                            window.phoneCallManager.endCall();
+                        }
+                    }
+                });
+            }
+
             // Start polling for call status
             this.startStatusPolling();
 

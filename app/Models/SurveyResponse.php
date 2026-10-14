@@ -11,12 +11,16 @@ class SurveyResponse extends Model
         'survey_campaign_id',
         'survey_contact_id',
         'started_at',
-        'completed_at'
+        'completed_at',
+        'take_run_at',
+        'take_conversation_id',
+        'take_error',
     ];
 
     protected $casts = [
         'started_at' => 'datetime',
-        'completed_at' => 'datetime'
+        'completed_at' => 'datetime',
+        'take_run_at' => 'datetime',
     ];
 
     /**

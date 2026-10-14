@@ -133,40 +133,8 @@ class OpenAISessionMaker
      */
     protected function generateTools(Assistant $assistant)
     {
-        if ($assistant->tools->isEmpty()) {
-            return [];
-        }
-
-        return $assistant->tools->map(function ($tool) {
-            $toolConfig = [
-                'type' => 'function',
-                'name' => $tool->name,
-                'description' => $tool->description ?? "Tool to " . str_replace('_', ' ', $tool->name)
-            ];
-
-            if ($tool->parameters()->count()) {
-                $toolConfig['parameters'] = [
-                    'type' => 'object',
-                    'properties' => $tool->parameters()->get()->mapWithKeys(function ($param) {
-                        $property = [
-                            'type' => $param->type ?? 'string',
-                            'description' => $param->description ?? "The " . str_replace('_', ' ', $param->name) . " parameter"
-                        ];
-
-                        if ($param->type === 'array') {
-                            $property['items'] = [
-                                'type' => 'string'
-                            ];
-                        }
-
-                        return [$param->name => $property];
-                    })->toArray(),
-                    'required' => $tool->parameters()->where('required', true)->pluck('name')->toArray()
-                ];
-            }
-
-            return $toolConfig;
-        })->toArray();
+        return $assistant->getRealtimeAssistantTools();
+    }
     }
 
     /**

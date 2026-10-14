@@ -9,5 +9,5 @@ class Display extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['name', 'status', 'content','audio_url'];
+    protected $fillable = ['name', 'status', 'content', 'audio_url', 'user_id'];
 }

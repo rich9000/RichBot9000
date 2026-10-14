@@ -126,6 +126,21 @@
             showChatLog: true
         });
 
+        const assistantLabel = document.getElementById('assistantSelect').selectedOptions[0]?.textContent || 'Assistant chat';
+        if (typeof registerLiveSession === 'function') {
+            registerLiveSession({
+                type: 'chat',
+                sectionId: 'assistant-chat-section',
+                label: assistantLabel,
+                onHangup: function () {
+                    document.getElementById('assistantSelectCard').style.display = 'block';
+                    document.getElementById('chatContainer').style.display = 'none';
+                    document.getElementById('assistantChatForm').reset();
+                    document.getElementById('chatInterface').innerHTML = '';
+                }
+            });
+        }
+
         // Ensure chat section is visible
         const chatSection = document.getElementById('richbot-chatInterface-chat-section');
         if (chatSection) {
@@ -135,6 +150,10 @@
 
     // Handle back button
     document.getElementById('backButton').addEventListener('click', () => {
+        if (typeof clearLiveSession === 'function') {
+            clearLiveSession();
+            return;
+        }
         if (window.richbotClient) {
             window.richbotClient.disconnect();
             window.richbotClient = null;

@@ -17,6 +17,10 @@
     },
     "dependencies": {
         "@openai/realtime-api-beta": "github:openai/openai-realtime-api-beta",
+        "@vitejs/plugin-vue": "^5.2.4",
+        "pinia": "^2.3.1",
+        "vue": "^3.5.42",
+        "vue-router": "^4.6.4",
         "ws": "^8.18.0"
     },
     "optionalDependencies": {

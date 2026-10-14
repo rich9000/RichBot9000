@@ -21,6 +21,24 @@ class ToolGroup extends Model
     const TYPE_GLOBAL = 'global';
     const TYPE_PERSONAL = 'personal';
     const TYPE_TEAM = 'team';
+    const TYPE_USER = 'user';
+
+    public static function humanLabel(?string $name): string
+    {
+        $name = trim((string) $name);
+        if ($name === '') {
+            return '';
+        }
+        if (!str_contains($name, '\\') && !str_ends_with($name, 'Executor')) {
+            return $name;
+        }
+        $short = class_basename($name);
+        $short = preg_replace('/Executor$/', '', $short) ?: $short;
+        $short = preg_replace('/([a-z0-9])([A-Z])/', '$1 $2', $short);
+        $short = str_replace(['_', '\\'], ' ', (string) $short);
+
+        return trim(preg_replace('/\s+/', ' ', $short)) ?: $name;
+    }
 
     public static function getTypes()
     {
