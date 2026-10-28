@@ -617,7 +617,7 @@ class AiJobService
                 'properties' => [
                     'goal' => ['type' => 'string', 'description' => 'What the user wants done'],
                     'playbook' => ['type' => 'string', 'description' => 'Optional playbook slug, e.g. survey_send'],
-                    'facts' => ['type' => 'string', 'description' => 'JSON object: title, questions, contacts [{name,email,phone}], channels [email,sms,phone]'],
+                    'facts' => ['type' => 'string', 'description' => 'JSON object: title, questions, contacts [{name,email,phone}], channels [email,sms,phone], style casual or formal for calls'],
                 ],
                 'required' => ['goal'],
                 'additionalProperties' => false,
@@ -697,12 +697,14 @@ class AiJobService
         $playbook->fill([
             'name' => 'Send a survey',
             'description' => 'Create a survey, add the asked questions, add only named contacts, then start email/SMS/phone. Does not add the whole directory.',
-            'match_hints' => ['survey', 'questionnaire', 'feedback form', 'what\'s for dinner', 'whats for dinner', 'send it to', 'call them', 'email them'],
+            // Survey-specific phrases only. Generic ones ("email them", "call them") pulled plain sends into this recipe.
+            'match_hints' => ['survey', 'questionnaire', 'feedback form', 'what\'s for dinner', 'whats for dinner', 'send a survey', 'survey call', 'check-in call'],
             'slot_schema' => [
                 'title' => 'string',
                 'questions' => 'array',
                 'contacts' => [['name' => 'string', 'email' => 'string', 'phone' => 'string']],
                 'channels' => ['email', 'sms', 'phone'],
+                'style' => ['casual', 'formal'],
             ],
             'is_system' => true,
             'is_active' => true,
@@ -727,7 +729,7 @@ class AiJobService
             ],
             [
                 'label' => 'Start outreach',
-                'brief' => 'Start the campaign with the requested channels in facts.channels (email, sms, and/or phone). This may queue for approval. Call job_step_complete after it is queued or sent.',
+                'brief' => 'Start the campaign with the requested channels in facts.channels (email, sms, and/or phone). For phone, pass style from facts.style: casual (default, a natural conversation that never mentions a survey) or formal (says it is a short survey and reads each question). If phone was asked for and facts.style is missing, use casual. This may queue for approval. Call job_step_complete after it is queued or sent.',
                 'suggested_tools' => ['survey_campaign_start'],
             ],
         ];

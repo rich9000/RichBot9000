@@ -587,7 +587,9 @@ class BareWebsocketRelayV2 extends Command
         $style = $state['style'] ?? 'casual';
         $lines = [
             "Survey: {$title}.",
-            "Style: {$style}.",
+            $style === 'formal'
+                ? 'Style: formal. Say this is a short survey and ask each question as written, offering the choices.'
+                : 'Style: casual. Keep it a natural conversation: never say survey or questionnaire, ask questions in your own words, react to answers, and match what they say to the choices yourself instead of reading options aloud.',
             'Use survey_question_next, survey_answer_submit, and survey_complete with these ids: '
                 .'campaign_id='.($state['campaign_id'] ?? 'unknown')
                 .', contact_id='.($state['contact_id'] ?? 'unknown')
@@ -722,7 +724,9 @@ class BareWebsocketRelayV2 extends Command
             $type = $message['type'] ?? 'unknown';
 
             if ($type === 'error') {
-                Log::error("[OPENAI RELAY V2] OpenAI error", [
+                // A barge-in cancel when nothing is playing is expected and harmless.
+                $level = ($message['error']['code'] ?? null) === 'response_cancel_not_active' ? 'debug' : 'error';
+                Log::log($level, "[OPENAI RELAY V2] OpenAI error", [
                     'room' => $this->room,
                     'error' => $message['error'] ?? $message,
                 ]);

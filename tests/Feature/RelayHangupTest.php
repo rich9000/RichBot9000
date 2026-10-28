@@ -52,6 +52,25 @@ class RelayHangupTest extends TestCase
         $this->assertLessThanOrEqual(microtime(true), $this->peek($relay, 'playbackEndsAt'));
     }
 
+    public function test_cancel_with_no_active_response_logs_at_debug_only(): void
+    {
+        $relay = new BareWebsocketRelayV2();
+        $this->poke($relay, 'room', 'test-room');
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->invoke($relay, 'handleOpenAIMessage', json_encode([
+            'type' => 'error',
+            'error' => ['type' => 'invalid_request_error', 'code' => 'response_cancel_not_active'],
+        ]));
+        $this->invoke($relay, 'handleOpenAIMessage', json_encode([
+            'type' => 'error',
+            'error' => ['type' => 'invalid_request_error', 'code' => 'something_else'],
+        ]));
+
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('log')->with('debug', '[OPENAI RELAY V2] OpenAI error', \Mockery::any())->once();
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('log')->with('error', '[OPENAI RELAY V2] OpenAI error', \Mockery::any())->once();
+    }
+
     private function poke(object $object, string $name, $value): void
     {
         $prop = new \ReflectionProperty($object, $name);
