@@ -20,7 +20,7 @@ use App\Services\TeleprompterRoomService;
 
 class BareWebsocketServer extends Command
 {
-    protected $signature = 'bare:server';
+    protected $signature = 'bare:server {--port=9502 : Port to listen on (use another port for a side test server)}';
     protected $description = 'Start WebSocket server for handling Twilio calls and OpenAI integration';
 
     private Table $clientTable;
@@ -64,7 +64,7 @@ class BareWebsocketServer extends Command
     public function handle()
     {
         $this->info("Starting Bare WebSocket Server...");
-        $server = new Server('0.0.0.0', 9502, SWOOLE_PROCESS, SWOOLE_SOCK_TCP | SWOOLE_SSL);
+        $server = new Server('0.0.0.0', (int) $this->option('port'), SWOOLE_PROCESS, SWOOLE_SOCK_TCP | SWOOLE_SSL);
 
         $this->configureSSL($server);
         $this->configureServer($server);
@@ -128,6 +128,7 @@ class BareWebsocketServer extends Command
         $fd = $request->fd;
         $apiToken = $request->get['token'] ?? null;
         $ticket = $request->get['ticket'] ?? null;
+        $deviceSecret = $request->get['device_secret'] ?? null;
         $this->info("[SERVER] New connection from fd: {$fd}, path: {$path}");
 
         // Parse path to determine connection type
@@ -172,7 +173,7 @@ class BareWebsocketServer extends Command
                     break;
                 case 'remote-richbot':
                     $deviceId = $parts[1] ?? null;
-                    $this->handleRemoteRichbotConnection($server, $fd, $deviceId, $apiToken);
+                    $this->handleRemoteRichbotConnection($server, $fd, $deviceId, $apiToken, $deviceSecret);
                     break;
                 case 'dashboard':
                     $room = $parts[1] ?? null;
@@ -279,12 +280,27 @@ class BareWebsocketServer extends Command
         }
     }
 
-    private function handleRemoteRichbotConnection(Server $server, $fd, $deviceId = null, $apiToken = null)
+    private function handleRemoteRichbotConnection(Server $server, $fd, $deviceId = null, $apiToken = null, $deviceSecret = null)
     {
         $deviceId = $this->tableString($deviceId);
         if ($deviceId === '') {
             $this->error('[SERVER] Remote richbot missing device id');
             $server->close($fd);
+            return;
+        }
+
+        // Headless devices log in with their own secret. Until claimed they have no owner
+        // and can only wait for their pairing code to be entered.
+        if (! $apiToken && $deviceSecret) {
+            $access = app(RemoteRichbotAccess::class);
+            $device = $access->deviceFromSecret($deviceId, $deviceSecret);
+            if (! $device) {
+                Log::warning('[SERVER] Headless device refused', ['fd' => $fd]);
+                $server->disconnect($fd, 1008, 'Unknown device');
+                return;
+            }
+            $this->connectRemoteRichbot($server, $fd, $deviceId, '', (int) $device->user_id);
+            $server->push($fd, json_encode(['type' => 'device_config'] + $access->deviceConfig($device)));
             return;
         }
 
@@ -311,14 +327,19 @@ class BareWebsocketServer extends Command
             return;
         }
 
+        $this->connectRemoteRichbot($server, $fd, $deviceId, (string) $apiToken, (int) $user->id);
+    }
+
+    private function connectRemoteRichbot(Server $server, $fd, string $deviceId, string $apiToken, int $userId): void
+    {
         $room = 'remote-'.$deviceId;
         $clientInfo = [
             'device_id' => substr($deviceId, 0, 64),
             'type' => 'remote_richbot',
             'assistant_id' => '',
             'room_id' => $room,
-            'api_token' => $apiToken ?? '',
-            'user_id' => $user ? $user->id : 0,
+            'api_token' => $apiToken,
+            'user_id' => $userId,
             'conversation_id' => '',
             'last_seen' => time(),
             'services' => json_encode(['audio' => true, 'video' => true, 'screen' => true, 'text' => true, 'speaker' => true]),
@@ -326,7 +347,7 @@ class BareWebsocketServer extends Command
         ];
         $this->storeClient($fd, $clientInfo);
         $this->joinRoom($server, $fd, $room);
-        $this->touchRemoteRichbot($deviceId, 'online', $user?->id);
+        $this->touchRemoteRichbot($deviceId, 'online', $userId ?: null);
 
         $server->push($fd, json_encode([
             'type' => 'welcome',
@@ -2806,6 +2827,7 @@ class BareWebsocketServer extends Command
 
     private function handleDeviceCommandResponse(Server $server, int $fd, array $data): void
     {
+        $this->recordCommandResult($fd, $data);
         $sourceFd = (int) ($data['source_fd'] ?? 0);
         $payload = $data;
         $payload['type'] = 'device_command_response';
@@ -2901,6 +2923,10 @@ class BareWebsocketServer extends Command
                     continue;
                 }
                 $parameters = is_array($command->parameters) ? $command->parameters : (json_decode((string) $command->parameters, true) ?: []);
+                if ($command->command === 'configure') {
+                    // A headless device was just claimed: its open connection now acts as the new owner.
+                    $this->refreshDeviceOwner($fd, (int) $command->remote_richbot_id);
+                }
                 $server->push($fd, json_encode([
                     'type' => 'device_command',
                     'command' => $command->command,
@@ -3040,6 +3066,42 @@ class BareWebsocketServer extends Command
     /**
      * The signed-in user on this connection may use the device (owner or device admin).
      */
+    private function refreshDeviceOwner(int $fd, int $deviceRowId): void
+    {
+        $clientInfo = $this->clientTable->get($fd);
+        $device = RemoteRichbot::query()->find($deviceRowId);
+        if (! $clientInfo || ! $device) {
+            return;
+        }
+        $clientInfo['user_id'] = (int) $device->user_id;
+        $this->storeClient($fd, $clientInfo);
+    }
+
+    /**
+     * A device answering a queued command (it carries command_id) marks that command done or failed.
+     */
+    private function recordCommandResult(int $fd, array $data): void
+    {
+        $commandId = (int) ($data['command_id'] ?? 0);
+        $clientInfo = $this->clientTable->get($fd);
+        if ($commandId <= 0 || ! $clientInfo || $this->tableString($clientInfo['type'] ?? '') !== 'remote_richbot') {
+            return;
+        }
+        try {
+            $device = RemoteRichbot::query()->where('remote_richbot_id', $this->tableString($clientInfo['device_id'] ?? ''))->first();
+            if (! $device) {
+                return;
+            }
+            \App\Models\Command::query()
+                ->where('id', $commandId)
+                ->where('remote_richbot_id', $device->id)
+                ->whereIn('status', ['pending', 'sent', 'in_progress'])
+                ->update(['status' => ($data['ok'] ?? true) ? 'completed' : 'failed']);
+        } catch (\Throwable $e) {
+            Log::warning('[SERVER] Failed to record command result', ['command_id' => $commandId, 'error' => $e->getMessage()]);
+        }
+    }
+
     private function clientMayUseDevice(int $fd, string $deviceId): bool
     {
         $clientInfo = $this->clientTable->get($fd);

@@ -171,6 +171,157 @@ class RemoteRichbotController extends Controller
         ], 201);
     }
 
+    /**
+     * A headless device with no account enrolls itself. It gets an id, a secret it keeps,
+     * and a pairing code someone types on /app/remote-richbots to claim it.
+     */
+    public function enroll(Request $request)
+    {
+        $validated = $request->validate([
+            'name' => 'nullable|string|max:255',
+            'platform' => 'nullable|string|max:100',
+            'version' => 'nullable|string|max:50',
+            'hostname' => 'nullable|string|max:100',
+        ]);
+
+        // Devices that enrolled but were never claimed or seen again are dropped after a week.
+        RemoteRichbot::query()
+            ->whereNull('user_id')
+            ->whereNotNull('device_secret_hash')
+            ->where('created_at', '<', now()->subDays(7))
+            ->where(fn ($query) => $query->whereNull('last_seen')->orWhere('last_seen', '<', now()->subDay()))
+            ->delete();
+
+        $secret = Str::random(48);
+        $device = RemoteRichbot::create([
+            'remote_richbot_id' => (string) Str::uuid(),
+            'device_secret_hash' => RemoteRichbotAccess::hashSecret($secret),
+            'pairing_code' => $this->newPairingCode(),
+            'name' => ($validated['name'] ?? '') ?: 'RichBot device',
+            'status' => 'unclaimed',
+            'client_info' => array_filter([
+                'platform' => $validated['platform'] ?? null,
+                'version' => $validated['version'] ?? null,
+                'hostname' => $validated['hostname'] ?? null,
+                'ip' => $request->ip(),
+            ]),
+        ]);
+
+        Log::info('[RemoteRichbot] Device enrolled', ['device_id' => $device->remote_richbot_id, 'ip' => $request->ip()]);
+
+        return response()->json([
+            'device_id' => $device->remote_richbot_id,
+            'device_secret' => $secret,
+            'pairing_code' => RemoteRichbotAccess::formatPairingCode($device->pairing_code),
+        ], 201);
+    }
+
+    /**
+     * Claim a waiting headless device with its pairing code. Admins may claim it for another user.
+     */
+    public function claim(Request $request)
+    {
+        $validated = $request->validate([
+            'pairing_code' => 'required|string|max:20',
+            'name' => 'nullable|string|max:255',
+            'location' => 'nullable|string|max:255',
+            'user_id' => 'nullable|integer|exists:users,id',
+        ]);
+        $access = app(RemoteRichbotAccess::class);
+        $ownerId = $request->user()->id;
+        if (! empty($validated['user_id']) && (int) $validated['user_id'] !== (int) $ownerId) {
+            if (! $access->isDeviceAdmin($request->user())) {
+                return response()->json(['message' => 'Only device admins can claim a device for someone else.'], 403);
+            }
+            $ownerId = (int) $validated['user_id'];
+        }
+
+        $code = RemoteRichbotAccess::normalizePairingCode($validated['pairing_code']);
+        $device = $code === '' ? null : RemoteRichbot::query()
+            ->whereNull('user_id')
+            ->whereNotNull('device_secret_hash')
+            ->where('pairing_code', $code)
+            ->first();
+        if (! $device) {
+            return response()->json(['message' => 'No device is waiting with that code.'], 404);
+        }
+
+        $device->user_id = $ownerId;
+        $device->claimed_at = now();
+        $device->pairing_code = null;
+        if (! empty($validated['name'])) {
+            $device->name = $validated['name'];
+        }
+        if (array_key_exists('location', $validated)) {
+            $device->location = $validated['location'];
+        }
+        if ($device->status === 'unclaimed') {
+            $device->status = 'offline';
+        }
+        $device->save();
+
+        // The websocket server pushes this to the device, which saves its new name and owner.
+        $device->commands()->create([
+            'remote_richbot_id' => $device->id,
+            'richbot_id' => $device->id,
+            'user_id' => $request->user()->id,
+            'command' => 'configure',
+            'parameters' => $access->deviceConfig($device),
+            'status' => 'pending',
+        ]);
+
+        Log::info('[RemoteRichbot] Device claimed', ['device_id' => $device->remote_richbot_id, 'user_id' => $ownerId, 'by' => $request->user()->id]);
+
+        return response()->json($device->makeHidden('user')->toArray() + ['owner' => $device->user?->name]);
+    }
+
+    /**
+     * Text to speech for a claimed headless device, which has no user token.
+     */
+    public function deviceSpeech(Request $request)
+    {
+        $device = $this->authenticateDevice($request);
+        if (! $device || ! $device->user_id) {
+            return response()->json(['message' => 'Device not allowed'], 403);
+        }
+        $validated = $request->validate([
+            'text' => 'required|string|max:1000',
+            'voice' => 'sometimes|string|in:alloy,echo,fable,onyx,nova,shimmer',
+        ]);
+
+        try {
+            $audio = app(\App\Services\OpenAIAssistant::class)->textToSpeech($validated['text'], $validated['voice'] ?? 'alloy', 'tts-1');
+        } catch (\Throwable $e) {
+            Log::warning('[RemoteRichbot] Device speech failed', ['device_id' => $device->remote_richbot_id, 'error' => $e->getMessage()]);
+
+            return response()->json(['message' => 'Text to speech failed'], 502);
+        }
+
+        return response($audio)->header('Content-Type', 'audio/mpeg');
+    }
+
+    private function authenticateDevice(Request $request): ?RemoteRichbot
+    {
+        return app(RemoteRichbotAccess::class)->deviceFromSecret(
+            $request->header('X-Richbot-Device'),
+            $request->header('X-Richbot-Secret'),
+        );
+    }
+
+    private function newPairingCode(): string
+    {
+        // No 0/O or 1/I, so it can be read aloud and typed without mistakes.
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        do {
+            $code = '';
+            for ($i = 0; $i < 6; $i++) {
+                $code .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+            }
+        } while (RemoteRichbot::query()->where('pairing_code', $code)->exists());
+
+        return $code;
+    }
+
     public function attachAssistant(Request $request, $id)
     {
         $richbot = $this->authorizeDevice(RemoteRichbot::findOrFail($id));

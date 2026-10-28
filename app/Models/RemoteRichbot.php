@@ -18,12 +18,31 @@ class RemoteRichbot extends Model
         'user_id',
         'assistant_id',
         'settings',
+        'device_secret_hash',
+        'pairing_code',
+        'claimed_at',
+        'client_info',
+    ];
+
+    protected $hidden = [
+        'device_secret_hash',
+        'pairing_code',
     ];
 
     protected $casts = [
         'last_seen' => 'datetime',
+        'claimed_at' => 'datetime',
         'settings' => 'array',
+        'client_info' => 'array',
     ];
+
+    /**
+     * Enrolled headless devices log in with their own secret instead of a user token.
+     */
+    public function isHeadless(): bool
+    {
+        return $this->device_secret_hash !== null;
+    }
 
     public function assistant()
     {

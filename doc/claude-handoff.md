@@ -43,6 +43,15 @@ Report what you found. Fix only clear, small breakages that the tests cover. Lea
 - [ ] **Optional:** publish attached skills on MCP servers as resources.
 - [ ] **Optional:** playbooks for Rich's repeat jobs (he'll name them).
 
+## Headless RichBot device (2026-10-27): live
+
+- Client in `clients/richbot-pi/` (Python, `install.sh`, systemd `richbot-device`, `display.html` dashboard on :8080). It enrolls with no account (`POST /api/remote-richbots/enroll`), logs in to the websocket with `?device_secret=`, shows and says a pairing code, and is claimed with `POST /api/remote-richbots/claim` (Pair box on `/app/remote-richbots`). Device speech: `POST /api/remote-richbots/device/speech` with `X-Richbot-Device`/`X-Richbot-Secret`.
+- Migration `2026_10_27_120000_add_device_pairing_to_remote_richbots` is run (backup `storage/app/backup_remote_richbots_2026-10-27.json`). Tests: `RemoteRichbotPairingTest`.
+- `richbot-bare-server` was restarted 2026-10-27 19:33 with the device-secret login (no connections were open). `bare:server --port=` now exists for side test servers.
+- Test box: OptiPlex 192.168.0.156, hostname `remote-richbot-002` (root SSH from this server), device row 287, owner user 5, on the live server. look and say passed through `RemoteRichbotSenses` (run tinker tests inside `UsageContext::using(5, ...)` or vision is refused). Its display boots Chromium to `http://127.0.0.1/richbot.html` (autostart and kiosk script backups in `/root`); the kiosk script now clears a stale Chromium profile lock.
+- Pair box is in `RemoteRichbots.vue` but not built: `npm run build` would also ship the 10-19 MCP screens whose migrations are still pending.
+- Not done: Whisper benchmark (building whisper.cpp from GitHub needs Rich's OK), audio recording, motion clips. An Ubuntu 26.04 upgrade was started on the OptiPlex; after it, re-run `/root/richbot-device/install.sh` (new Python needs a new venv).
+
 ## Bug sweep 2026-10-14: still open
 
 Fixed on 10-14 (uncommitted):

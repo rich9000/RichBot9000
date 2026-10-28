@@ -1,0 +1,20 @@
+[Unit]
+Description=RichBot headless device
+Wants=network-online.target
+After=network-online.target sound.target
+
+[Service]
+User=richbot
+Group=richbot
+SupplementaryGroups=audio video
+ExecStart=/opt/richbot-device/venv/bin/python -u /opt/richbot-device/richbot_device.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/richbot
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

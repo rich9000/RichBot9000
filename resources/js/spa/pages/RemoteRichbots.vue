@@ -12,6 +12,30 @@ const easy = useEasyModeStore();
 const rows = ref([]);
 const error = ref('');
 const q = ref('');
+const pairCode = ref('');
+const pairName = ref('');
+const pairing = ref(false);
+const pairNotice = ref('');
+
+async function pairDevice() {
+    pairNotice.value = '';
+    error.value = '';
+    pairing.value = true;
+    try {
+        const row = await api.post('/remote-richbots/claim', {
+            pairing_code: pairCode.value,
+            name: pairName.value || undefined,
+        });
+        rows.value = [row, ...rows.value.filter((r) => r.id !== row.id)];
+        pairNotice.value = `Paired “${row.name}”. It picks up its new name in a few seconds.`;
+        pairCode.value = '';
+        pairName.value = '';
+    } catch (e) {
+        error.value = e.message;
+    } finally {
+        pairing.value = false;
+    }
+}
 
 onMounted(async () => {
     try {
@@ -44,6 +68,16 @@ const shown = computed(() => filterRows(rows.value, q.value, ['name', 'status', 
         </div>
     </div>
     <p v-if="error" class="rb-error">{{ error }}</p>
+    <form class="rb-card" style="margin-bottom:1rem" @submit.prevent="pairDevice">
+        <div class="rb-card-head"><h2>Pair a device</h2></div>
+        <p class="rb-muted">A new RichBot device shows a pairing code on its screen, on its status page, or says it out loud. Enter it here to add the device to your account.</p>
+        <div class="rb-field-row">
+            <input v-model="pairCode" class="rb-input" placeholder="Pairing code, like ABC-234" autocomplete="off" required>
+            <input v-model="pairName" class="rb-input" placeholder="Name (optional)">
+            <button class="rb-btn" type="submit" :disabled="pairing || !pairCode.trim()">{{ pairing ? 'Pairing…' : 'Pair' }}</button>
+        </div>
+        <p v-if="pairNotice" class="rb-muted">{{ pairNotice }}</p>
+    </form>
     <input v-model="q" class="rb-search" placeholder="Search devices…">
     <LoadingState v-if="loading" label="Loading remote Richbots…" />
     <div v-else class="rb-card">

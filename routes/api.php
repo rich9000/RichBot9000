@@ -412,6 +412,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/remote-richbots/{remote_richbot_id}/commands', [RemoteRichbotController::class, 'pollCommands']);
     Route::post('/remote-richbots/{remote_richbot_id}/media', [RemoteRichbotController::class, 'uploadMedia']);
     Route::post('/remote-richbots/{remote_richbot_id}/events', [RemoteRichbotController::class, 'receiveEvent']);
+// Headless devices: enroll with no account, then log in with their own secret.
+Route::post('/remote-richbots/enroll', [RemoteRichbotController::class, 'enroll'])->middleware('throttle:5,1');
+Route::post('/remote-richbots/device/speech', [RemoteRichbotController::class, 'deviceSpeech'])->middleware('throttle:30,1');
+Route::post('/remote-richbots/claim', [RemoteRichbotController::class, 'claim'])->middleware(['auth:sanctum', 'throttle:10,1']);
 
         Route::get('/remote-richbots', [RemoteRichbotController::class, 'index']);
         Route::get('/remote-richbots/{id}', [RemoteRichbotController::class, 'show']);

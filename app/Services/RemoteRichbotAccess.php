@@ -35,7 +35,8 @@ class RemoteRichbotAccess
 
     /**
      * Registering or connecting with a device id: allowed for its owner, an admin,
-     * or anyone when the device has no owner yet (they claim it).
+     * or anyone when a browser device has no owner yet (they claim it).
+     * An enrolled headless device is only claimed with its pairing code.
      */
     public function canClaim(?User $user, ?RemoteRichbot $device): bool
     {
@@ -43,7 +44,56 @@ class RemoteRichbotAccess
             return false;
         }
 
-        return ! $device || $device->user_id === null || $this->canUse($user, $device);
+        return ! $device
+            || ($device->user_id === null && ! $device->isHeadless())
+            || $this->canUse($user, $device);
+    }
+
+    public static function hashSecret(string $secret): string
+    {
+        return hash('sha256', $secret);
+    }
+
+    /**
+     * A headless device logging in with the secret it got when it enrolled.
+     */
+    public function deviceFromSecret(?string $deviceId, ?string $secret): ?RemoteRichbot
+    {
+        $secret = (string) $secret;
+        $device = $this->findByDeviceId($deviceId);
+        if (! $device || ! $device->isHeadless() || strlen($secret) < 32) {
+            return null;
+        }
+
+        return hash_equals($device->device_secret_hash, self::hashSecret($secret)) ? $device : null;
+    }
+
+    /**
+     * What a headless device needs to know about itself: whether it is claimed,
+     * its pairing code while it waits, and its name, assistant and settings.
+     */
+    public function deviceConfig(RemoteRichbot $device): array
+    {
+        return [
+            'device_id' => $device->remote_richbot_id,
+            'claimed' => $device->user_id !== null,
+            'pairing_code' => $device->user_id === null ? self::formatPairingCode($device->pairing_code) : null,
+            'name' => $device->name,
+            'location' => $device->location,
+            'owner' => $device->user_id ? $device->user?->name : null,
+            'assistant_id' => $device->assistant_id,
+            'settings' => is_array($device->settings) ? $device->settings : (object) [],
+        ];
+    }
+
+    public static function formatPairingCode(?string $code): ?string
+    {
+        return $code ? substr($code, 0, 3).'-'.substr($code, 3) : null;
+    }
+
+    public static function normalizePairingCode(?string $code): string
+    {
+        return strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $code));
     }
 
     public function findByDeviceId(?string $deviceId): ?RemoteRichbot

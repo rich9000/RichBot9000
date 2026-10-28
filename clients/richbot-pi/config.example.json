@@ -1,0 +1,10 @@
+{
+    "server": "https://richbot9000.com",
+    "ws_url": "wss://richbot9000.com:9502",
+    "camera": "/dev/video0",
+    "camera_size": "640x480",
+    "mic": "auto",
+    "speaker": "auto",
+    "status_port": 8080,
+    "speak_pairing_code": true
+}
