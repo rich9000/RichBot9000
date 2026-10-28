@@ -504,6 +504,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
 
     Route::post('/conversations/assistant/{assistant}/start',[ConversationController::class, 'createAssistantConversation']);
+    Route::post('/assistants/{assistant}/ask', [\App\Http\Controllers\AssistantAskController::class, 'ask'])->middleware('throttle:30,1');
     Route::post('/conversations/path/{id}/start',[ConversationController::class, 'createPathConversation']);
     Route::post('/conversations/orchestrator/{orchestrator}/start', [\App\Http\Controllers\OrchestratorController::class, 'start']);
     Route::get('/orchestrators', [\App\Http\Controllers\OrchestratorController::class, 'index']);

@@ -10,6 +10,7 @@ use App\Services\CodingExecutor;
 use App\Services\ConnectionExecutor;
 use App\Services\Executors\AdminCallerExecutor;
 use App\Services\Executors\MemoryExecutor;
+use App\Services\Executors\AssistantChatExecutor;
 use App\Services\Executors\ApprovalExecutor;
 use App\Services\Executors\BaseToolsExecutor;
 use App\Services\Executors\DisplayExecutor;
@@ -126,6 +127,7 @@ class ToolDispatcher
             RainbowOutageExecutor::class,
             AdminCallerExecutor::class,
             MemoryExecutor::class,
+            AssistantChatExecutor::class,
         ];
     }
 
