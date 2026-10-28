@@ -132,6 +132,17 @@ class RemoteRichbotSenses
             }
         }
 
+        $recordings = $device->recordings()
+            ->where('started_at', '>=', $since)
+            ->orderBy('started_at')
+            ->get(['text', 'live_text', 'started_at']);
+        foreach ($recordings as $recording) {
+            $text = $recording->transcript();
+            if ($text !== '') {
+                $heard[] = ['at' => $recording->started_at?->toIso8601String(), 'text' => $text, 'source' => 'recording'];
+            }
+        }
+
         usort($heard, fn ($a, $b) => strcmp((string) $a['at'], (string) $b['at']));
 
         return [

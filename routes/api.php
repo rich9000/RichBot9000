@@ -411,6 +411,7 @@ Route::post('/remote-richbots/login', [RemoteRichbotController::class, 'login'])
 // Headless devices: enroll with no account, then log in with their own secret.
 Route::post('/remote-richbots/enroll', [RemoteRichbotController::class, 'enroll'])->middleware('throttle:5,1');
 Route::post('/remote-richbots/device/speech', [RemoteRichbotController::class, 'deviceSpeech'])->middleware('throttle:30,1');
+Route::post('/remote-richbots/device/recordings', [RemoteRichbotController::class, 'deviceRecording'])->middleware('throttle:240,1');
 Route::post('/remote-richbots/claim', [RemoteRichbotController::class, 'claim'])->middleware(['auth:sanctum', 'throttle:10,1']);
 
 // Remote-Richbot Management
@@ -431,6 +432,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/remote-richbot/{id}/send-command', [RemoteRichbotController::class, 'sendCommand']);
         Route::post('/remote-richbots/{id}/attach', [RemoteRichbotController::class, 'attachAssistant']);
         Route::patch('/remote-richbots/{id}/settings', [RemoteRichbotController::class, 'updateSettings']);
+        Route::get('/remote-richbots/{id}/recordings', [RemoteRichbotController::class, 'recordings']);
+        Route::get('/remote-richbots/{id}/recordings/{recording}/audio', [RemoteRichbotController::class, 'recordingAudio']);
+        Route::delete('/remote-richbots/{id}/recordings/{recording}', [RemoteRichbotController::class, 'destroyRecording']);
 
 
 

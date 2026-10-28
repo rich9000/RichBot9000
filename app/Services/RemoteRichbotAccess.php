@@ -86,6 +86,24 @@ class RemoteRichbotAccess
         ];
     }
 
+    /**
+     * Recording settings with defaults. Recording is off until the owner turns it on.
+     *
+     * @return array{enabled: bool, upload_audio: bool, retention_days: int, server_retention_days: int}
+     */
+    public static function recordingSettings(RemoteRichbot $device): array
+    {
+        $settings = is_array($device->settings) ? $device->settings : [];
+        $recording = is_array($settings['recording'] ?? null) ? $settings['recording'] : [];
+
+        return [
+            'enabled' => (bool) ($recording['enabled'] ?? false),
+            'upload_audio' => (bool) ($recording['upload_audio'] ?? true),
+            'retention_days' => max(1, min(365, (int) ($recording['retention_days'] ?? 30))),
+            'server_retention_days' => max(1, min(365, (int) ($recording['server_retention_days'] ?? 30))),
+        ];
+    }
+
     public static function formatPairingCode(?string $code): ?string
     {
         return $code ? substr($code, 0, 3).'-'.substr($code, 3) : null;

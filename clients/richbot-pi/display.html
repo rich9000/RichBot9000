@@ -115,7 +115,8 @@
     }
 
     const chips = [];
-    if (s.mic?.on) chips.push('<span class="chip rec">● Mic on</span>');
+    if (s.recording?.on) chips.push(`<span class="chip rec">● Recording${s.recording.segments_today ? ` · ${s.recording.segments_today} today` : ''}</span>`);
+    if (s.mic?.streaming) chips.push('<span class="chip rec">● Assistant listening</span>');
     if (s.camera?.streaming) chips.push('<span class="chip rec">● Camera on</span>');
     if (s.assistant_id) chips.push('<span class="chip on">Assistant attached</span>');
     if (s.last_command) chips.push(`<span class="chip">Last: ${esc(s.last_command)}</span>`);

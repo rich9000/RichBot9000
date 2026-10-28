@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from 'vue-router';
 import { api } from '../api/client';
 import { asList, filterRows, relativeTime, snippet, statusTone } from '../format';
 import LoadingState from '../components/LoadingState.vue';
+import RemoteRichbotRecordings from '../components/RemoteRichbotRecordings.vue';
 import { useEasyModeStore } from '../stores/easyMode';
 import { createPcmPlayer } from '../remoteRichbotMedia';
 
@@ -506,6 +507,8 @@ onUnmounted(() => {
             </table>
             <p v-if="!triggers.length" class="rb-empty">No keyword rules yet. First matching row wins.</p>
         </section>
+        <!-- Headless devices (paired with a code) record and transcribe on their own. -->
+        <RemoteRichbotRecordings v-if="row.claimed_at" :device="row" @updated="row = { ...row, settings: $event.settings }" />
         <section class="rb-card" style="margin-top:1rem">
             <div class="rb-card-head"><h2>Recent commands</h2></div>
             <table class="rb-table">

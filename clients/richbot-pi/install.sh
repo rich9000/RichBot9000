@@ -14,7 +14,22 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 APP=/opt/richbot-device
 
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv ffmpeg alsa-utils v4l-utils espeak-ng >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv ffmpeg alsa-utils v4l-utils espeak-ng curl >/dev/null
+
+# Speech to text for recording. whisper.cpp is an Ubuntu package from 26.04 on; without it the
+# device still records, with no transcripts.
+if apt-cache show whisper.cpp >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq whisper.cpp >/dev/null
+fi
+MODELS=/var/lib/whisper/models
+install -d -m 755 "$MODELS"
+for model in base.en small.en-q5_1; do
+    if [[ ! -s "$MODELS/ggml-$model.bin" ]]; then
+        echo "Downloading Whisper model $model..."
+        curl -fsSL -o "$MODELS/ggml-$model.bin.part" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$model.bin" \
+            && mv "$MODELS/ggml-$model.bin.part" "$MODELS/ggml-$model.bin"
+    fi
+done
 
 if ! id richbot >/dev/null 2>&1; then
     useradd --system --home-dir /var/lib/richbot --shell /usr/sbin/nologin richbot
@@ -25,6 +40,10 @@ install -d -m 755 "$APP" /etc/richbot
 install -d -m 700 -o richbot -g richbot /var/lib/richbot
 install -m 644 "$HERE/richbot_device.py" "$HERE/display.html" "$HERE/requirements.txt" "$APP/"
 
+# An OS upgrade that changes the Python version leaves the old venv unusable: rebuild it.
+if [[ -x "$APP/venv/bin/python" ]] && ! "$APP/venv/bin/python" -c "import pip" >/dev/null 2>&1; then
+    rm -rf "$APP/venv"
+fi
 if [[ ! -x "$APP/venv/bin/python" ]]; then
     python3 -m venv "$APP/venv"
 fi

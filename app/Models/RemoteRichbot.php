@@ -75,6 +75,11 @@ class RemoteRichbot extends Model
         return $this->hasMany(MediaTrigger::class,'richbot_id');
     }
 
+    public function recordings()
+    {
+        return $this->hasMany(RemoteRichbotRecording::class);
+    }
+
     public function heartbeatStatus(): string
     {
         if ($this->last_seen && $this->last_seen->greaterThan(now()->subMinutes(3))) {

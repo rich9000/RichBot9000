@@ -1315,6 +1315,9 @@ class BareWebsocketServer extends Command
                 case 'attach_assistant':
                     $this->handleAttachAssistant($server, $fd, $data);
                     break;
+                case 'device_transcript':
+                    $this->handleDeviceTranscript($server, $fd, $data);
+                    break;
                 case 'response.create':
                     Log::info("[SERVER] Response create", [
                         'room' => $clientInfo['room_id'] ?? null,
@@ -2863,6 +2866,37 @@ class BareWebsocketServer extends Command
                 $this->storeLatestFrame($deviceId, (string) $payload['data']);
             }
             $this->maybeSendVisionFrame($server, $room, (string) $payload['data']);
+        }
+    }
+
+    /**
+     * A headless device transcribed speech itself (Whisper on the device): show it on dashboards
+     * and run the device's keyword triggers, which may hand the words to its live assistant.
+     */
+    private function handleDeviceTranscript(Server $server, int $fd, array $data): void
+    {
+        $clientInfo = $this->clientTable->get($fd);
+        if (! $clientInfo || $this->tableString($clientInfo['type'] ?? '') !== 'remote_richbot') {
+            return;
+        }
+        $text = trim((string) ($data['text'] ?? ''));
+        if ($text === '') {
+            return;
+        }
+        $room = $this->tableString($clientInfo['room_id'] ?? '');
+        $deviceId = $this->tableString($clientInfo['device_id'] ?? '');
+        $this->forwardToDashboards($server, $room, [
+            'type' => 'transcript_complete',
+            'transcript' => $text,
+            'source' => 'device',
+        ], $fd);
+
+        try {
+            foreach (app(RemoteRichbotKeywordService::class)->handleTranscript($deviceId, $text) as $hit) {
+                $this->injectAssistantUserText($server, $room, (string) ($hit['text'] ?? $text));
+            }
+        } catch (\Throwable $e) {
+            Log::warning('[SERVER] Device transcript keyword match failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
         }
     }
 

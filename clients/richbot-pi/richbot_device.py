@@ -7,15 +7,23 @@ server with its own device secret, and waits with a pairing code until someone c
 it on /app/remote-richbots. After that the owner's assistants can look (camera),
 listen (mic) and speak through it.
 
+When the owner turns recording on, it keeps the speech it hears (silence is skipped) as
+Opus files for a number of days, transcribes each piece twice with whisper.cpp (a fast
+model right away, so keywords can trigger tools and assistants, then a more accurate one
+in the background) and sends the transcripts and audio to the server.
+
 Config:  /etc/richbot/config.json    (optional, see DEFAULT_CONFIG)
 State:   /var/lib/richbot/device.json (device id, secret, last config from the server)
+Audio:   /var/lib/richbot/recordings/YYYY-MM-DD/<segment>.ogg + .json
 Status:  http://<device>:8080/        (dashboard for the display: pairing code, state, last look)
 """
 
 import asyncio
 import base64
+import collections
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -27,11 +35,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import wave
+from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import websockets
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 DEFAULT_CONFIG = {
     "server": "https://richbot9000.com",
@@ -46,14 +56,23 @@ DEFAULT_CONFIG = {
     "speaker": "auto",
     "status_port": 8080,
     "speak_pairing_code": True,
+    # The owner turns recording on and off on the website; false here forbids it on this box.
+    "allow_recording": True,
+    "whisper_cli": "whisper-cli",
+    "whisper_models": "/var/lib/whisper/models",
+    "live_model": "base.en",          # fast enough to keep up: triggers keywords right away
+    "archive_model": "small.en-q5_1",  # more accurate, slower than real time; null to skip
+    "vad_min_rms": 200,               # quietest sound that can count as speech
 }
 
 CONFIG_PATH = os.environ.get("RICHBOT_CONFIG", "/etc/richbot/config.json")
 STATE_DIR = os.environ.get("RICHBOT_STATE_DIR", "/var/lib/richbot")
 STATE_PATH = os.path.join(STATE_DIR, "device.json")
 
-MIC_RATE = 24000  # the realtime assistant takes 24 kHz mono PCM16
-MIC_CHUNK = MIC_RATE * 2 // 10  # 100 ms
+CAPTURE_RATE = 48000  # one capture feeds both: 24 kHz for the assistant, 16 kHz for Whisper
+CAPTURE_CHUNK = CAPTURE_RATE * 2 // 10  # 100 ms of mono PCM16
+REC_RATE = 16000
+RECORDINGS_DIR = os.path.join(STATE_DIR, "recordings")
 
 log = logging.getLogger("richbot")
 
@@ -118,7 +137,9 @@ class Device:
         self.ws = None
         self.connected = False
         self.status = {"started": time.time(), "last_command": None, "last_transcript": None, "error": None}
-        self.mic_task = None
+        self.capture_task = None
+        self.streaming = False  # mic audio goes to the attached assistant
+        self.recorder = Recorder(self)
         self.video_task = None
         self.latest_frame = None
         self.last_look = None  # (jpeg bytes, unix time) of the last image sent to the server
@@ -189,6 +210,7 @@ class Device:
         return ssl.create_default_context() if self.config["ws_url"].startswith("wss://") else None
 
     async def run(self):
+        await self.update_capture()  # recording does not wait for the server
         delay = 2
         while True:
             if not self.device_id:
@@ -239,7 +261,7 @@ class Device:
                     log.info("Disconnected")
                 self.connected = False
                 self.ws = None
-                await self.stop_mic()
+                await self.stop_mic()  # recording carries on offline; uploads catch up later
                 await self.stop_video()
                 self.stop_assistant_audio()
             await asyncio.sleep(delay)
@@ -294,6 +316,7 @@ class Device:
             if key in config:
                 self.state[key] = config[key]
         save_state(self.state)
+        await self.update_capture()
         if not self.state.get("claimed"):
             log.info("Waiting to be paired. Pairing code: %s", self.state.get("pairing_code"))
             await self.announce_pairing_code()
@@ -419,35 +442,58 @@ class Device:
 
     # --- mic
 
+    def recording_settings(self):
+        rec = (self.state.get("settings") or {}).get("recording") or {}
+        return {
+            "enabled": bool(rec.get("enabled")) and bool(self.state.get("claimed")) and bool(self.config.get("allow_recording")),
+            "retention_days": int(rec.get("retention_days") or 30),
+            "upload_audio": rec.get("upload_audio", True) is not False,
+        }
+
     async def start_mic(self):
-        if self.mic_task:
-            return
-        self.mic_task = asyncio.create_task(self.mic_loop())
+        self.streaming = True
+        await self.update_capture()
 
     async def stop_mic(self):
-        if self.mic_task:
-            self.mic_task.cancel()
-            self.mic_task = None
+        self.streaming = False
+        await self.update_capture()
 
-    async def mic_loop(self):
-        proc = await asyncio.create_subprocess_exec(
-            "arecord", "-q", "-D", self.mic, "-f", "S16_LE", "-r", str(MIC_RATE), "-c", "1", "-t", "raw",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        log.info("Mic on (%s)", self.mic)
-        try:
-            while True:
-                chunk = await proc.stdout.readexactly(MIC_CHUNK)
-                await self.send({"type": "input_audio_buffer.append", "audio": base64.b64encode(chunk).decode()})
-        except asyncio.IncompleteReadError:
-            err = (await proc.stderr.read()).decode(errors="replace").strip()
-            self.status["error"] = f"mic stopped: {err}"
-            log.warning("Mic stopped: %s", err)
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-            log.info("Mic off")
-            self.mic_task = None
+    async def update_capture(self):
+        """The mic runs while the assistant listens or recording is on, and not otherwise."""
+        recording = self.recording_settings()["enabled"]
+        self.recorder.set_enabled(recording)
+        wanted = self.streaming or recording
+        if wanted and not self.capture_task:
+            self.capture_task = asyncio.create_task(self.capture_loop())
+        elif not wanted and self.capture_task:
+            self.capture_task.cancel()
+            self.capture_task = None
+
+    async def capture_loop(self):
+        while True:
+            proc = await asyncio.create_subprocess_exec(
+                "arecord", "-q", "-D", self.mic, "-f", "S16_LE", "-r", str(CAPTURE_RATE), "-c", "1", "-t", "raw",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            log.info("Mic on (%s)", self.mic)
+            try:
+                while True:
+                    chunk = array("h", await proc.stdout.readexactly(CAPTURE_CHUNK))
+                    if self.streaming:
+                        half = array("h", [(chunk[i] + chunk[i + 1]) >> 1 for i in range(0, len(chunk), 2)])
+                        await self.send({"type": "input_audio_buffer.append", "audio": base64.b64encode(half.tobytes()).decode()})
+                    if self.recorder.enabled:
+                        third = array("h", [(chunk[i] + chunk[i + 1] + chunk[i + 2]) // 3 for i in range(0, len(chunk), 3)])
+                        self.recorder.feed(third)
+            except asyncio.IncompleteReadError:
+                err = (await proc.stderr.read()).decode(errors="replace").strip()
+                self.status["error"] = f"mic stopped: {err}"
+                log.warning("Mic stopped: %s", err)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                log.info("Mic off")
+            await asyncio.sleep(5)  # the mic dropped out (unplugged?): try again
 
     # --- speaker
 
@@ -517,11 +563,261 @@ class Device:
             "last_frame_at": round(self.last_look[1]) if self.last_look else None,
             "owner": self.state.get("owner"),
             "assistant_id": self.state.get("assistant_id"),
-            "mic": {"device": self.mic, "on": bool(self.mic_task)},
+            "mic": {"device": self.mic, "on": bool(self.capture_task), "streaming": self.streaming},
+            "recording": self.recorder.snapshot(),
             "camera": {"device": self.config["camera"], "streaming": bool(self.video_task)},
             "speaker": self.speaker,
             **self.status,
         }
+
+
+# ---------------------------------------------------------------- recording
+
+class Recorder:
+    """Cuts the mic into speech segments, keeps them as Opus, transcribes and uploads them.
+
+    A segment starts when the sound rises well above the room's noise floor and ends after a
+    second of quiet (or at 30 s, Whisper's window). Each one gets a quick transcript from the
+    live model, which goes to the server at once so keyword triggers fire, and later a better
+    one from the archive model. Pieces Whisper finds no words in are thrown away.
+    """
+
+    CHUNK_S = 0.1
+    PREROLL = 5        # chunks kept from before the start
+    START_CHUNKS = 2   # loud chunks in a row that start a segment
+    END_CHUNKS = 15    # quiet chunks in a row that end it
+    MAX_CHUNKS = 300   # 30 s
+    MIN_VOICED = 4     # shorter bursts (a cough, a door) are dropped
+    NOISE_WORDS = {"", "you", "thank you.", "thank you", "bye.", ".", "thanks for watching!"}
+
+    def __init__(self, device):
+        self.device = device
+        self.enabled = False
+        self.noise = 300.0
+        self.level = (0, 0, 0)  # (last rms, noise floor, speech threshold): for tuning
+        self.preroll = collections.deque(maxlen=self.PREROLL)
+        self.segment = None  # list of chunks while speech is going on
+        self.started_at = 0.0
+        self.loud = self.quiet = self.voiced = 0
+        self.live_queue = asyncio.Queue()
+        self.archive_queue = asyncio.Queue()
+        self.workers = []
+        self.stats = {"segments_today": 0, "day": None, "last_segment_at": None, "backlog": 0}
+
+    def set_enabled(self, enabled):
+        if enabled == self.enabled:
+            return
+        self.enabled = enabled
+        log.info("Recording %s", "on" if enabled else "off")
+        if enabled and not self.workers:
+            os.makedirs(RECORDINGS_DIR, exist_ok=True)
+            self.requeue_leftovers()
+            self.workers = [asyncio.create_task(w()) for w in (self.live_worker, self.archive_worker, self.housekeeping)]
+        if not enabled:
+            self.segment = None
+
+    def feed(self, samples):
+        rms = math.sqrt(sum(x * x for x in samples) / len(samples)) if samples else 0.0
+        floor = float(self.device.config.get("vad_min_rms") or 200)
+        threshold = max(self.noise * 2.2, floor)  # to start a segment
+        keep = max(self.noise * 1.7, floor)       # to keep one going
+        self.level = (round(rms), round(self.noise), round(threshold))
+        if self.segment is None:
+            # The noise floor follows quiet quickly and loud slowly, so talk does not raise it.
+            self.noise += (rms - self.noise) * (0.1 if rms < self.noise else 0.005)
+            self.preroll.append(samples)
+            self.loud = self.loud + 1 if rms >= threshold else 0
+            if self.loud >= self.START_CHUNKS:
+                self.segment = list(self.preroll)
+                self.started_at = time.time() - len(self.segment) * self.CHUNK_S
+                self.quiet, self.voiced = 0, self.loud
+            return
+        self.segment.append(samples)
+        if rms >= keep:
+            self.quiet = 0
+            self.voiced += 1
+        else:
+            self.quiet += 1
+        if self.quiet >= self.END_CHUNKS or len(self.segment) >= self.MAX_CHUNKS:
+            self.finish()
+
+    def finish(self):
+        segment, voiced = self.segment, self.voiced
+        self.segment, self.loud, self.preroll = None, 0, collections.deque(maxlen=self.PREROLL)
+        if voiced < self.MIN_VOICED:
+            return
+        log.info("Speech segment %.1fs", len(segment) * self.CHUNK_S)
+        started = self.started_at
+        seg_id = time.strftime("%Y%m%dT%H%M%S", time.localtime(started)) + f"_{int(started * 1000) % 1000:03d}"
+        folder = os.path.join(RECORDINGS_DIR, time.strftime("%Y-%m-%d", time.localtime(started)))
+        os.makedirs(folder, exist_ok=True)
+        wav_path = os.path.join(folder, seg_id + ".wav")
+        with wave.open(wav_path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(REC_RATE)
+            for chunk in segment:
+                w.writeframes(chunk.tobytes())
+        meta = {"segment_id": seg_id, "started_at": round(started, 3), "duration_ms": int(len(segment) * self.CHUNK_S * 1000),
+                "live_text": None, "text": None, "text_model": None, "uploaded": None}
+        self.live_queue.put_nowait((wav_path, meta))
+
+    def requeue_leftovers(self):
+        """Segments a restart interrupted: finish the archive pass, or drop ones never transcribed."""
+        for day in sorted(os.listdir(RECORDINGS_DIR))[-2:]:
+            folder = os.path.join(RECORDINGS_DIR, day)
+            for name in sorted(os.listdir(folder)):
+                if name.endswith(".wav"):
+                    wav_path = os.path.join(folder, name)
+                    if os.path.exists(wav_path[:-4] + ".json"):
+                        self.archive_queue.put_nowait(wav_path)
+                    else:
+                        os.remove(wav_path)
+
+    # --- workers
+
+    async def whisper(self, model, wav_path, duration_ms, threads, nice=False):
+        cfg = self.device.config
+        model_path = os.path.join(cfg["whisper_models"], f"ggml-{model}.bin")
+        if not os.path.exists(model_path):
+            raise RuntimeError(f"Whisper model missing: {model_path}")
+        # Whisper always works on a 30 s window; sizing it to the clip makes short clips 3-4x faster.
+        audio_ctx = max(384, min(1500, int((duration_ms / 1000 + 2) * 50) + 100))
+        cmd = [cfg["whisper_cli"], "-m", model_path, "-t", str(threads), "-ac", str(audio_ctx),
+               "-l", "en", "-nt", "-np", "-f", wav_path]
+        if nice:
+            cmd = ["nice", "-n", "10", *cmd]
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=600)
+        if proc.returncode != 0:
+            raise RuntimeError(f"whisper: {err.decode(errors='replace').strip()[-300:]}")
+        # Drop sound labels Whisper adds for non-speech: [BLANK_AUDIO], (music), *gasp*.
+        text = re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ", out.decode(errors="replace"))
+        return re.sub(r"\s+", " ", text).strip()
+
+    def is_noise(self, text):
+        return text.lower() in self.NOISE_WORDS
+
+    async def live_worker(self):
+        while True:
+            wav_path, meta = await self.live_queue.get()
+            try:
+                text = await self.whisper(self.device.config["live_model"], wav_path, meta["duration_ms"], threads=4)
+                if self.is_noise(text):
+                    log.info("No words in segment (%r); dropped", text)
+                    os.remove(wav_path)
+                    continue
+                meta["live_text"] = text
+                ogg_path = wav_path[:-4] + ".ogg"
+                proc = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-loglevel", "error", "-y", "-i", wav_path, "-c:a", "libopus", "-b:a", "16k",
+                    "-application", "voip", ogg_path, stderr=asyncio.subprocess.PIPE)
+                _, err = await proc.communicate()
+                if proc.returncode != 0:
+                    raise RuntimeError(f"opus: {err.decode(errors='replace').strip()}")
+                self.save_meta(wav_path, meta)
+                self.note_segment(meta, text)
+                await self.device.send({"type": "device_transcript", "text": text, "segment_id": meta["segment_id"],
+                                        "started_at": meta["started_at"], "model": self.device.config["live_model"]})
+                await self.upload(wav_path[:-4], meta, with_audio=False)
+                if self.device.config.get("archive_model"):
+                    self.archive_queue.put_nowait(wav_path)
+                else:
+                    os.remove(wav_path)
+                    await self.upload(wav_path[:-4], meta, with_audio=True)
+            except Exception as e:  # keep recording whatever one segment does
+                self.device.status["error"] = f"recording: {e}"
+                log.warning("Live transcription failed for %s: %s", wav_path, e)
+            finally:
+                self.stats["backlog"] = self.archive_queue.qsize()
+
+    async def archive_worker(self):
+        while True:
+            wav_path = await self.archive_queue.get()
+            base = wav_path[:-4]
+            meta = load_json(base + ".json", None)
+            try:
+                if meta is None:
+                    continue
+                # Behind by more than ~10 minutes of speech: keep the live transcript for this one.
+                if self.archive_queue.qsize() < 40:
+                    model = self.device.config["archive_model"]
+                    text = await self.whisper(model, wav_path, meta["duration_ms"], threads=2, nice=True)
+                    if text and not self.is_noise(text):
+                        meta.update(text=text, text_model=model)
+                        self.save_meta(wav_path, meta)
+                await self.upload(base, meta, with_audio=True)
+            except Exception as e:
+                log.warning("Archive transcription failed for %s: %s", wav_path, e)
+            finally:
+                if os.path.exists(wav_path):
+                    os.remove(wav_path)
+                self.stats["backlog"] = self.archive_queue.qsize()
+
+    async def housekeeping(self):
+        """Hourly: drop days past retention (sooner if the disk gets full) and retry uploads."""
+        while True:
+            try:
+                self.prune()
+                await self.retry_uploads()
+            except Exception as e:
+                log.warning("Recording housekeeping failed: %s", e)
+            await asyncio.sleep(3600)
+
+    def prune(self):
+        keep = self.device.recording_settings()["retention_days"]
+        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - keep * 86400))
+        days = sorted(d for d in os.listdir(RECORDINGS_DIR) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
+        for day in days:
+            usage = shutil.disk_usage(RECORDINGS_DIR)
+            if day >= cutoff and usage.free / usage.total > 0.05:
+                break
+            if day == time.strftime("%Y-%m-%d"):
+                break
+            shutil.rmtree(os.path.join(RECORDINGS_DIR, day), ignore_errors=True)
+            log.info("Deleted recordings from %s", day)
+
+    async def retry_uploads(self):
+        for day in sorted(os.listdir(RECORDINGS_DIR))[-3:]:
+            folder = os.path.join(RECORDINGS_DIR, day)
+            for name in sorted(os.listdir(folder)):
+                base = os.path.join(folder, name[:-5])
+                if name.endswith(".json") and not os.path.exists(base + ".wav"):
+                    meta = load_json(base + ".json", None)
+                    if meta and meta.get("uploaded") != "full":
+                        await self.upload(base, meta, with_audio=True)
+
+    def save_meta(self, wav_path, meta):
+        with open(wav_path[:-4] + ".json", "w") as fh:
+            json.dump(meta, fh)
+
+    def note_segment(self, meta, text):
+        today = time.strftime("%Y-%m-%d")
+        if self.stats["day"] != today:
+            self.stats.update(day=today, segments_today=0)
+        self.stats["segments_today"] += 1
+        self.stats["last_segment_at"] = meta["started_at"]
+        self.device.status["last_transcript"] = text
+        log.info("Heard (%.1fs): %s", meta["duration_ms"] / 1000, text)
+
+    async def upload(self, base, meta, with_audio):
+        if not self.device.recording_settings()["enabled"]:
+            return
+        body = {k: meta[k] for k in ("segment_id", "started_at", "duration_ms", "live_text", "text", "text_model")}
+        if with_audio and self.device.recording_settings()["upload_audio"] and os.path.exists(base + ".ogg"):
+            with open(base + ".ogg", "rb") as fh:
+                body["audio"] = base64.b64encode(fh.read()).decode()
+        try:
+            await asyncio.to_thread(self.device.http, "POST", "/api/remote-richbots/device/recordings", body, self.device.headers())
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            log.info("Upload of %s waits: %s", meta["segment_id"], e)
+            return
+        meta["uploaded"] = "full" if with_audio else "live"
+        with open(base + ".json", "w") as fh:
+            json.dump(meta, fh)
+
+    def snapshot(self):
+        return {"on": self.enabled, "in_speech": self.segment is not None, "level": self.level, **self.stats}
 
 
 def local_ip():

@@ -29,6 +29,9 @@ Schedule::command('statuses:sweep')
 Schedule::command('calls:purge-retention')
                 ->daily();
 
+Schedule::command('remote-richbots:prune-recordings')
+                ->dailyAt('03:30');
+
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote')->hourly();

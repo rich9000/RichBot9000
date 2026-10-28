@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use App\Models\RemoteRichbot;
+use App\Models\RemoteRichbotRecording;
 use App\Models\Command;
 use App\Models\Media;
 use App\Models\Event;
@@ -349,10 +350,21 @@ class RemoteRichbotController extends Controller
             'keyword_listen' => 'nullable|boolean',
             'name' => 'nullable|string|max:255',
             'location' => 'nullable|string|max:255',
+            'recording' => 'sometimes|array',
+            'recording.enabled' => 'sometimes|boolean',
+            'recording.upload_audio' => 'sometimes|boolean',
+            'recording.retention_days' => 'sometimes|integer|min:1|max:365',
+            'recording.server_retention_days' => 'sometimes|integer|min:1|max:365',
         ]);
         $settings = is_array($richbot->settings) ? $richbot->settings : [];
         if (array_key_exists('keyword_listen', $validated)) {
             $settings['keyword_listen'] = (bool) $validated['keyword_listen'];
+        }
+        if (isset($validated['recording'])) {
+            $settings['recording'] = array_merge(
+                RemoteRichbotAccess::recordingSettings($richbot),
+                $validated['recording'],
+            );
         }
         $richbot->settings = $settings;
         if (! empty($validated['name'])) {
@@ -363,7 +375,134 @@ class RemoteRichbotController extends Controller
         }
         $richbot->save();
 
+        // Headless devices take their settings from the server: push the change to them.
+        if ($richbot->isHeadless() && $richbot->user_id) {
+            $richbot->commands()->create([
+                'remote_richbot_id' => $richbot->id,
+                'richbot_id' => $richbot->id,
+                'user_id' => $request->user()->id,
+                'command' => 'configure',
+                'parameters' => app(RemoteRichbotAccess::class)->deviceConfig($richbot),
+                'status' => 'pending',
+            ]);
+        }
+
         return response()->json($richbot);
+    }
+
+    /**
+     * A headless device posts one recorded speech segment: its live transcript first, then the
+     * better archive transcript and the Opus audio. Both posts upsert the same row.
+     */
+    public function deviceRecording(Request $request)
+    {
+        $device = $this->authenticateDevice($request);
+        if (! $device || ! $device->user_id) {
+            return response()->json(['message' => 'Device not allowed'], 403);
+        }
+        $recording = RemoteRichbotAccess::recordingSettings($device);
+        if (! $recording['enabled']) {
+            return response()->json(['message' => 'Recording is off for this device'], 409);
+        }
+        $validated = $request->validate([
+            'segment_id' => ['required', 'string', 'max:64', 'regex:/^[A-Za-z0-9_-]+$/'],
+            'started_at' => 'required|numeric|min:1600000000',
+            'duration_ms' => 'required|integer|min:0|max:600000',
+            'live_text' => 'nullable|string|max:20000',
+            'text' => 'nullable|string|max:20000',
+            'text_model' => 'nullable|string|max:64',
+            'audio' => 'nullable|string|max:4000000',
+        ]);
+
+        $row = RemoteRichbotRecording::query()->firstOrNew([
+            'remote_richbot_id' => $device->id,
+            'segment_id' => $validated['segment_id'],
+        ]);
+        $row->started_at = \Illuminate\Support\Carbon::createFromTimestamp((float) $validated['started_at']);
+        $row->duration_ms = $validated['duration_ms'];
+        foreach (['live_text', 'text', 'text_model'] as $field) {
+            if (array_key_exists($field, $validated) && $validated[$field] !== null) {
+                $row->{$field} = trim($validated[$field]);
+            }
+        }
+
+        if (! empty($validated['audio']) && $recording['upload_audio']) {
+            $audio = base64_decode($validated['audio'], true);
+            if ($audio === false || ! str_starts_with($audio, 'OggS')) {
+                return response()->json(['message' => 'audio must be base64 Ogg Opus'], 422);
+            }
+            $path = sprintf('remote-richbot-recordings/%d/%s/%s.ogg',
+                $device->id, $row->started_at->format('Y-m-d'), $validated['segment_id']);
+            Storage::disk('local')->put($path, $audio);
+            $row->audio_path = $path;
+            $row->audio_bytes = strlen($audio);
+        }
+        $row->save();
+
+        return response()->json(['id' => $row->id, 'stored_audio' => $row->audio_path !== null], $row->wasRecentlyCreated ? 201 : 200);
+    }
+
+    /**
+     * Recorded speech for one device: a day (or a search), newest first, plus a count per day.
+     */
+    public function recordings(Request $request, $id)
+    {
+        $richbot = $this->authorizeDevice(RemoteRichbot::findOrFail($id));
+        $validated = $request->validate([
+            'date' => 'nullable|date_format:Y-m-d',
+            'q' => 'nullable|string|max:200',
+            'tz' => 'nullable|timezone',
+        ]);
+        $tz = $validated['tz'] ?? 'America/Chicago';
+
+        $query = $richbot->recordings()->orderByDesc('started_at');
+        if (! empty($validated['q'])) {
+            $like = '%'.addcslashes($validated['q'], '%_\\').'%';
+            $query->where(fn ($q) => $q->where('text', 'like', $like)->orWhere('live_text', 'like', $like));
+        } else {
+            $day = \Illuminate\Support\Carbon::parse($validated['date'] ?? now($tz)->toDateString(), $tz);
+            $query->whereBetween('started_at', [$day->copy()->startOfDay()->utc(), $day->copy()->endOfDay()->utc()]);
+        }
+
+        $days = $richbot->recordings()
+            ->where('started_at', '>=', now()->subDays(400))
+            ->pluck('started_at')
+            ->countBy(fn ($at) => $at->copy()->setTimezone($tz)->toDateString())
+            ->sortKeysDesc();
+
+        return response()->json([
+            'recording' => RemoteRichbotAccess::recordingSettings($richbot),
+            'days' => $days,
+            'recordings' => $query->limit(500)->get(),
+        ]);
+    }
+
+    public function recordingAudio($id, RemoteRichbotRecording $recording)
+    {
+        $richbot = $this->authorizeDevice(RemoteRichbot::findOrFail($id));
+        if ($recording->remote_richbot_id !== $richbot->id || ! $recording->audio_path
+            || ! Storage::disk('local')->exists($recording->audio_path)) {
+            abort(404);
+        }
+
+        return Storage::disk('local')->response($recording->audio_path, $recording->segment_id.'.ogg', [
+            'Content-Type' => 'audio/ogg',
+            'Cache-Control' => 'private, max-age=86400',
+        ]);
+    }
+
+    public function destroyRecording($id, RemoteRichbotRecording $recording)
+    {
+        $richbot = $this->authorizeDevice(RemoteRichbot::findOrFail($id));
+        if ($recording->remote_richbot_id !== $richbot->id) {
+            abort(404);
+        }
+        if ($recording->audio_path) {
+            Storage::disk('local')->delete($recording->audio_path);
+        }
+        $recording->delete();
+
+        return response()->json(['deleted' => true]);
     }
 
     // Poll for commands
