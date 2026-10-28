@@ -49,6 +49,7 @@ const routes = [
     { path: '/paths/:id', name: 'path-edit', component: () => import('./pages/AdminConversationPathEditor.vue'), meta: { auth: true, roles: ['user'], dataPage: true } },
     { path: '/skills', name: 'skills', component: () => import('./pages/Skills.vue'), meta: { auth: true } },
     { path: '/skills/:id', name: 'skill-show', component: () => import('./pages/SkillShow.vue'), meta: { auth: true } },
+    { path: '/memories', name: 'memories', component: () => import('./pages/Memories.vue'), meta: { auth: true } },
     { path: '/page-notes', name: 'page-notes', component: () => import('./pages/PageNotes.vue'), meta: { auth: true } },
     { path: '/page-notes/:id', name: 'page-note-show', component: () => import('./pages/PageNoteShow.vue'), meta: { auth: true } },
     { path: '/assistants', name: 'assistants', component: () => import('./pages/Assistants.vue'), meta: { auth: true } },

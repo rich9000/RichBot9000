@@ -44,6 +44,7 @@ export const navGroups = [
         items: [
             { to: '/assistants', label: 'My Assistants', roles: ['*'] },
             { to: '/skills', label: 'Skills', roles: ['*'] },
+            { to: '/memories', label: 'Memories', roles: ['*'] },
             { to: '/cronbots', label: 'CronBots', roles: ['*'] },
             { to: '/queues', label: 'My Queue', roles: ['*'] },
             { to: '/tools', label: 'My Tools', roles: ['*'] },

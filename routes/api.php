@@ -196,6 +196,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/skill-groups', [SkillController::class, 'groups']);
     Route::post('/skill-groups', [SkillController::class, 'storeGroup']);
     Route::put('/skill-groups/{skillGroup}', [SkillController::class, 'updateGroup']);
+    Route::get('/memories', [\App\Http\Controllers\MemoryController::class, 'index']);
+    Route::post('/memories', [\App\Http\Controllers\MemoryController::class, 'store']);
+    Route::put('/memories/{memory}', [\App\Http\Controllers\MemoryController::class, 'update']);
+    Route::delete('/memories/{memory}', [\App\Http\Controllers\MemoryController::class, 'destroy']);
 
     Route::get('/displays', [DisplayController::class, 'index']);
     Route::get('/displays/named/{name}', [DisplayController::class, 'named']);

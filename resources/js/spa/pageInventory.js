@@ -585,6 +585,14 @@ const inventory = [
     },
     {
         group: 'User',
+        path: '/memories',
+        name: 'Memories',
+        need: 'List, wildcard-search, add, edit, delete remembered name/value pairs (account or per assistant); admins can view another account',
+        status: 'live',
+        smoke: 'get',
+    },
+    {
+        group: 'User',
         path: '/cronbots',
         name: 'CronBots',
         need: 'CRUD scheduled bots, schedule, prompt, path/assistant',
