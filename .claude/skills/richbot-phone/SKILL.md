@@ -33,7 +33,7 @@ Config is under `services.admin_caller`, set from `.env`: `ADMIN_CALLER_USER_IDS
 - Admin mode keeps acting as the line's account (111), because the desk MCP connection and the AI Solutions contacts belong to that account.
 - `switch_admin_mode {mode}` (on all four admin assistants) only works when `path_state.admin_verified` is set on the conversation; that is set by `verify_admin_caller` or on callback creation. The relay switches only to ids in `ADMIN_CALLER_MODES` (`AdminCaller::isAdminAssistant`). `ADMIN_CALLER_ASSISTANT_ID=363` is the first admin mode.
 - Keep each voice assistant well under 128 tools (OpenAI's cap on tools per request). `PlaybookVoiceSession` adds 4 more to every voice session.
-- Do not use the `twilio.verify` middleware. `services.twilio.auth_token` is commented out, so it rejects every request.
+- `twilio.verify` (`ValidateTwilioRequest`) checks `X-Twilio-Signature` against `services.twilio.token` (plus `secondary_token`). The mode is `TWILIO_VERIFY`: `log` (default, never blocks), `enforce` or `off`. It signs the **raw** URL (`getSchemeAndHttpHost().getRequestUri()`), because `fullUrl()` re-sorts the query and breaks GET signatures. It's on every Twilio webhook route. Add it to any new webhook route.
 
 ## Gotchas
 
@@ -92,6 +92,20 @@ Config is under `services.admin_caller`, set from `.env`: `ADMIN_CALLER_USER_IDS
   - Admin modes (96): switch_admin_mode
   - Phone callbacks (97): appointment_create, verify_admin_caller, admin_callback, end_call (public-ok)
 - look, listen and say are in the global "RichBot" tool group. The admin tools must never be global.
+
+## Memory
+
+- Table `memories` (migration `2026_10_14_150000`, model `Memory`): `user_id` is the account, `assistant_id` is 0 for account-wide or else the owning assistant. Unique on (user_id, assistant_id, name).
+- `MemoryExecutor` tools:
+  - `memory_save`: upsert
+  - `memory_get`: the assistant's own memory wins over the account one
+  - `memory_list`: newest first, `page`/`per_page` (max 50)
+  - `memory_search`: `*` and `?` wildcards over `in` = name, value or both; `%` and `_` are literal
+  - `memory_delete`: requires approval
+- Delivered through the "Remember things" skill (owner 111) to 363, 212, 364, 365 and Site Manager 60. Not on the public line (119).
+- Memories belong to the user the call runs as. Phone admin Morgans run as 111 and chat runs as the signed-in user, so they're separate pools until admin mode acts as Rich.
+- Tool groups only grant tools to users **assigned** to them. Type "global" doesn't mean everyone.
+- Page `/app/memories` (`Memories.vue`, under Automation next to Skills) uses `MemoryController` at `GET/POST /api/memories` and `PUT/DELETE /api/memories/{id}`. It lists newest first (25 a page), searches with the same `Memory::scopeMatching` wildcards, and filters by scope or a specific assistant. Admins can view another account with `?user_id`. Other users' rows return 404. Rebuild with `./node_modules/.bin/vite build` after Vue changes.
 
 ## Testing
 
