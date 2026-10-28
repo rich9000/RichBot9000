@@ -62,6 +62,9 @@ return [
 
     'base_path' => env('APP_BASE_PATH', '/var/www/html/richbot9000.com'),
 
+    // PHP CLI used for background artisan processes (call workers). Must have OpenSwoole.
+    'php_binary' => env('PHP_CLI_BINARY', '/usr/bin/php'),
+
     'ssl_cert_file' => env('SSL_CERT_FILE', '/etc/letsencrypt/live/aisolutionskc.com/fullchain.pem'),
 
     'ssl_key_file' => env('SSL_KEY_FILE', '/etc/letsencrypt/live/aisolutionskc.com/privkey.pem'),

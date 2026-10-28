@@ -393,7 +393,7 @@ class BareWebsocketServer extends Command
         $command[] = '/usr/bin/screen';
         $command[] = '-dmS';  // Detached mode with session name
         $command[] = 'richbot_assistants';  // Single screen session for all assistants
-        $command[] = '/usr/bin/php';
+        $command[] = (string) config('app.php_binary', '/usr/bin/php');
         $command[] = ''.config('app.base_path').'/artisan';
         $command[] = 'bare:assistant-v2';
         $command[] = $room;
@@ -440,7 +440,7 @@ class BareWebsocketServer extends Command
             $this->storeClient($fd, $clientInfo);
         }
 
-        $command = ['/usr/bin/php', ''.config('app.base_path').'/artisan', 'bare:assistant-v2', $room, $assistantId, '--audio-output-pcm16'];
+        $command = [(string) config('app.php_binary', '/usr/bin/php'), ''.config('app.base_path').'/artisan', 'bare:assistant-v2', $room, $assistantId, '--audio-output-pcm16'];
         if($user)
         {
             $command[] = '--user_id='.$user->id;
@@ -810,7 +810,7 @@ class BareWebsocketServer extends Command
                 $command[] = '/usr/bin/screen';
                 $command[] = '-dmS';  // Detached mode with session name
                 $command[] = 'richbot_assistants';  // Same screen session as assistants
-                $command[] = '/usr/bin/php';
+                $command[] = (string) config('app.php_binary', '/usr/bin/php');
                 $command[] = ''.config('app.base_path').'/artisan';
                 $command[] = 'bare:monitor';
                 $command[] = $conversation->id;
@@ -937,7 +937,7 @@ class BareWebsocketServer extends Command
                     $command[] = '/usr/bin/screen';
                     $command[] = '-dmS';  // Detached mode with session name
                     $command[] = 'richbot_assistants';  // Same screen session as others
-                    $command[] = '/usr/bin/php';
+                    $command[] = (string) config('app.php_binary', '/usr/bin/php');
                     $command[] = ''.config('app.base_path').'/artisan';
                     $command[] = 'bare:assistant';
                     $command[] = $target_info['room_id'];

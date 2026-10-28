@@ -15,7 +15,7 @@ class BackgroundArtisan
     {
         $basePath = rtrim((string) (config('app.base_path') ?: base_path()), '/');
         $quoted = array_merge(
-            [escapeshellarg('/usr/bin/php'), escapeshellarg($basePath.'/artisan')],
+            [escapeshellarg((string) config('app.php_binary', '/usr/bin/php')), escapeshellarg($basePath.'/artisan')],
             array_map(fn ($argument) => escapeshellarg((string) $argument), $arguments)
         );
         $safeLog = preg_replace('/[^A-Za-z0-9._-]/', '_', $logBasename) ?: 'process';
