@@ -59,7 +59,11 @@ return [
         //'auth_token' => env('TWILIO_AUTH_TOKEN'),
         'sid' => env('TWILIO_SID'),
         'token' => env('TWILIO_TOKEN'),
+        // Used during an auth-token rotation; Twilio signs with the primary.
+        'secondary_token' => env('TWILIO_SECONDARY_TOKEN'),
         'from' => env('TWILIO_FROM'),
+        // Webhook signature checks: log (default, never blocks), enforce, or off.
+        'verify' => env('TWILIO_VERIFY', 'log'),
     ],
 
     'openai' => [

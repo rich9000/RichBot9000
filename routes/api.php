@@ -101,18 +101,18 @@ use App\Http\Controllers\McpServerController;
 
 
 // Phone Tree Routes
-Route::post('/voice/phone-tree/call', [TwilioVoiceController::class, 'handlePhoneTreeCall'])->name('phone-tree-call');
-Route::post('/voice/phone-tree/{phoneTreeId}/call', [TwilioVoiceController::class, 'handlePhoneTreeCall'])->name('phone-tree-call-by-id');
-Route::post('/voice/phone-tree/menu-response', [TwilioVoiceController::class, 'handlePhoneTreeMenuResponse'])->name('phone-tree-menu-response');
-Route::post('/voice/phone-tree/menu/{callSid}/response', [TwilioVoiceController::class, 'handlePhoneTreeMenuResponseBySid'])->name('phone-tree-menu-response-by-id');
-Route::post('/voice/phone-tree/timeout', [TwilioVoiceController::class, 'handlePhoneTreeTimeout'])->name('phone-tree-timeout');
-Route::post('/voice/phone-tree/websocket/{callSid}', [TwilioVoiceController::class, 'handlePhoneTreeWebsocket'])->name('phone-tree-websocket');
-Route::post('/voice/phone-tree/option', [TwilioVoiceController::class, 'handlePhoneTreeOption'])->name('phone-tree-option');
-Route::post('/voice/phone-tree/menu/{callSid}', [TwilioVoiceController::class, 'handlePhoneTreeMenu'])->name('phone-tree-menu');
+Route::post('/voice/phone-tree/call', [TwilioVoiceController::class, 'handlePhoneTreeCall'])->middleware('twilio.verify')->name('phone-tree-call');
+Route::post('/voice/phone-tree/{phoneTreeId}/call', [TwilioVoiceController::class, 'handlePhoneTreeCall'])->middleware('twilio.verify')->name('phone-tree-call-by-id');
+Route::post('/voice/phone-tree/menu-response', [TwilioVoiceController::class, 'handlePhoneTreeMenuResponse'])->middleware('twilio.verify')->name('phone-tree-menu-response');
+Route::post('/voice/phone-tree/menu/{callSid}/response', [TwilioVoiceController::class, 'handlePhoneTreeMenuResponseBySid'])->middleware('twilio.verify')->name('phone-tree-menu-response-by-id');
+Route::post('/voice/phone-tree/timeout', [TwilioVoiceController::class, 'handlePhoneTreeTimeout'])->middleware('twilio.verify')->name('phone-tree-timeout');
+Route::post('/voice/phone-tree/websocket/{callSid}', [TwilioVoiceController::class, 'handlePhoneTreeWebsocket'])->middleware('twilio.verify')->name('phone-tree-websocket');
+Route::post('/voice/phone-tree/option', [TwilioVoiceController::class, 'handlePhoneTreeOption'])->middleware('twilio.verify')->name('phone-tree-option');
+Route::post('/voice/phone-tree/menu/{callSid}', [TwilioVoiceController::class, 'handlePhoneTreeMenu'])->middleware('twilio.verify')->name('phone-tree-menu');
 
 
 // Twilio Voice Routes - group them together
-Route::prefix('voice')->group(function () {
+Route::prefix('voice')->middleware('twilio.verify')->group(function () {
     
     Route::post('/incoming', [TwilioVoiceController::class, 'handleCall'])->name('voice');
     Route::post('/websocket-call/{room}', [TwilioVoiceController::class, 'handleWebSocketCall'])->name('voice.websocket');
@@ -123,7 +123,8 @@ Route::prefix('voice')->group(function () {
     Route::post('/tech-support', [TwilioVoiceController::class, 'techSupportOptions'])->name('tech-support-options');
     Route::post('/recording-status', [TwilioVoiceController::class, 'recordingStatus'])->name('recording-status');
     Route::post('/stream-status', [TwilioVoiceController::class, 'streamStatus'])->name('stream-status');
-    Route::get('/token', [TwilioVoiceController::class, 'generateToken'])->middleware('auth:sanctum')->name('voice.token');
+    // Browser token route, not a Twilio webhook.
+    Route::get('/token', [TwilioVoiceController::class, 'generateToken'])->middleware('auth:sanctum')->withoutMiddleware('twilio.verify')->name('voice.token');
 });
 
 Route::get('/displays/shared/{display}', [DisplayController::class, 'shared']);
@@ -403,6 +404,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
 });
 Route::post('/remote-richbots/login', [RemoteRichbotController::class, 'login'])->middleware('throttle:10,1');
+// Headless devices: enroll with no account, then log in with their own secret.
+Route::post('/remote-richbots/enroll', [RemoteRichbotController::class, 'enroll'])->middleware('throttle:5,1');
+Route::post('/remote-richbots/device/speech', [RemoteRichbotController::class, 'deviceSpeech'])->middleware('throttle:30,1');
+Route::post('/remote-richbots/claim', [RemoteRichbotController::class, 'claim'])->middleware(['auth:sanctum', 'throttle:10,1']);
 
 // Remote-Richbot Management
 Route::middleware('auth:sanctum')->group(function () {
@@ -412,10 +417,6 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/remote-richbots/{remote_richbot_id}/commands', [RemoteRichbotController::class, 'pollCommands']);
     Route::post('/remote-richbots/{remote_richbot_id}/media', [RemoteRichbotController::class, 'uploadMedia']);
     Route::post('/remote-richbots/{remote_richbot_id}/events', [RemoteRichbotController::class, 'receiveEvent']);
-// Headless devices: enroll with no account, then log in with their own secret.
-Route::post('/remote-richbots/enroll', [RemoteRichbotController::class, 'enroll'])->middleware('throttle:5,1');
-Route::post('/remote-richbots/device/speech', [RemoteRichbotController::class, 'deviceSpeech'])->middleware('throttle:30,1');
-Route::post('/remote-richbots/claim', [RemoteRichbotController::class, 'claim'])->middleware(['auth:sanctum', 'throttle:10,1']);
 
         Route::get('/remote-richbots', [RemoteRichbotController::class, 'index']);
         Route::get('/remote-richbots/{id}', [RemoteRichbotController::class, 'show']);
@@ -941,17 +942,17 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 // Conversation Path Call API (no auth)
-Route::post('/conversation-path-call/start/{conversationPathId}', [ConversationPathCallController::class, 'startCall']);
-Route::post('/conversation-path-call/continue/{conversationId}', [ConversationPathCallController::class, 'continueCall']);
+Route::post('/conversation-path-call/start/{conversationPathId}', [ConversationPathCallController::class, 'startCall'])->middleware('twilio.verify');
+Route::post('/conversation-path-call/continue/{conversationId}', [ConversationPathCallController::class, 'continueCall'])->middleware('twilio.verify');
 
 // Conversation Path Call API (no auth)
-Route::get('/conversation-path-call/start/{conversationPathId}', [ConversationPathCallController::class, 'startCall']);
-Route::get('/conversation-path-call/continue/{conversationId}', [ConversationPathCallController::class, 'continueCall']);
+Route::get('/conversation-path-call/start/{conversationPathId}', [ConversationPathCallController::class, 'startCall'])->middleware('twilio.verify');
+Route::get('/conversation-path-call/continue/{conversationId}', [ConversationPathCallController::class, 'continueCall'])->middleware('twilio.verify');
 
-Route::post('/conversation-path-call/dtmf/{conversationId}', [\App\Http\Controllers\ConversationPathCallController::class, 'handleDtmfSelection']);
+Route::post('/conversation-path-call/dtmf/{conversationId}', [\App\Http\Controllers\ConversationPathCallController::class, 'handleDtmfSelection'])->middleware('twilio.verify');
 
 // Admin callback answer (Twilio, no auth; one-time token + CallSid check)
-Route::post('/admin-callback/{conversationId}/answer', [\App\Http\Controllers\AdminCallbackController::class, 'answer']);
+Route::post('/admin-callback/{conversationId}/answer', [\App\Http\Controllers\AdminCallbackController::class, 'answer'])->middleware('twilio.verify');
 
 // OpenAI Image Generation Routes
 Route::middleware('auth:sanctum')->prefix('openai/images')->group(function () {
@@ -966,7 +967,7 @@ Route::prefix('bare/call')->group(function () {
     Route::post('/start', [App\Http\Controllers\BareCallController::class, 'startCall'])->middleware('auth:sanctum');
     Route::post('/{callId}/end', [App\Http\Controllers\BareCallController::class, 'endCall']);
     Route::get('/{callId}/status', [App\Http\Controllers\BareCallController::class, 'getCallStatus']);
-    Route::post('/conversation/{conversationId}/handle', [App\Http\Controllers\BareCallController::class, 'handleCall']);
+    Route::post('/conversation/{conversationId}/handle', [App\Http\Controllers\BareCallController::class, 'handleCall'])->middleware('twilio.verify');
 });
 
 Route::middleware('auth:sanctum')->group(function () {

@@ -49,8 +49,8 @@ Route::get('/download/android.apk', [AppDownloadController::class, 'android'])->
 
 
 
-Route::post('/sms/reply', [SmsController::class, 'handleReply']);
-Route::post('/sms/status-callback', [SmsController::class, 'statusCallback']);
+Route::post('/sms/reply', [SmsController::class, 'handleReply'])->middleware('twilio.verify');
+Route::post('/sms/status-callback', [SmsController::class, 'statusCallback'])->middleware('twilio.verify');
 
 Route::get('/richbot9000', [RichbotController::class, 'show']);
 
@@ -188,8 +188,8 @@ Route::prefix('webrtc')->group(function () {
 });
 
 
-Route::get('/voice/websocket-call/{callSid}/{room}', [TwilioVoiceController::class, 'handleWebSocketCall']);
-Route::post('/voice/websocket-call/{room}', [TwilioVoiceController::class, 'handleWebSocketCall']);
+Route::get('/voice/websocket-call/{callSid}/{room}', [TwilioVoiceController::class, 'handleWebSocketCall'])->middleware('twilio.verify');
+Route::post('/voice/websocket-call/{room}', [TwilioVoiceController::class, 'handleWebSocketCall'])->middleware('twilio.verify');
 
 // Audio Manager Routes
 Route::middleware(['auth:sanctum'])->group(function () {
@@ -214,8 +214,8 @@ Route::prefix('merchandise')->group(function () {
 });
 
 // Bare Call Routes
-Route::get('/bare/call', [App\Http\Controllers\BareCallController::class, 'showForm'])->name('bare.call.form');
-Route::post('/bare/call/start', [App\Http\Controllers\BareCallController::class, 'startCall'])->name('bare.call.start');
+Route::get('/bare/call', [App\Http\Controllers\BareCallController::class, 'showForm'])->middleware('auth')->name('bare.call.form');
+Route::post('/bare/call/start', [App\Http\Controllers\BareCallController::class, 'startCall'])->middleware('auth')->name('bare.call.start');
 
 Route::middleware('auth')->group(function () {
     Route::get('/screen', [ScreenOutputController::class, 'index'])->name('screen.output');
