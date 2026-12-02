@@ -51,6 +51,50 @@ class SurveyQuestionTypes
         return self::isDiscussion($type) || self::isRepeatable($type);
     }
 
+    public static function hasOtherOption(mixed $options): bool
+    {
+        foreach (self::probes($options) as $option) {
+            if (preg_match('/^other$/i', $option)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Keep the words that follow an Other choice, such as "Other: chicken noodle soup".
+     */
+    public static function otherText(mixed $options, string $raw): ?string
+    {
+        $raw = trim($raw);
+        if ($raw === '' || ! self::hasOtherOption($options)) {
+            return null;
+        }
+        if (preg_match('/^other$/i', $raw)) {
+            return 'Other';
+        }
+        if (preg_match('/^other\b\s*[:\-]\s*(.+)$/i', $raw, $match)) {
+            return 'Other: '.trim($match[1]);
+        }
+
+        return null;
+    }
+
+    public static function unmatchedAsOther(mixed $options, string $raw): ?string
+    {
+        $explicit = self::otherText($options, $raw);
+        if ($explicit) {
+            return $explicit;
+        }
+        $raw = trim($raw);
+        if ($raw === '' || ! self::hasOtherOption($options)) {
+            return null;
+        }
+
+        return 'Other: '.$raw;
+    }
+
     public static function probes(mixed $options): array
     {
         $options = self::parseOptions($options) ?? [];

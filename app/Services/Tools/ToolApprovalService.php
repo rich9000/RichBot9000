@@ -306,6 +306,7 @@ class ToolApprovalService
             'assistant_name' => $row->assistant?->name,
             'user_id' => $row->user_id,
             'user_name' => $row->user?->name,
+            'approve_url' => url('/app/approvals'),
             'created_at' => optional($row->created_at)->toIso8601String(),
             'resolved_at' => optional($row->resolved_at)->toIso8601String(),
             'resolver_name' => $row->resolver?->name,

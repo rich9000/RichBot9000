@@ -246,6 +246,11 @@ class ToolDispatcher
             ? (bool) $tool->requires_approval
             : $approvals->needsApproval($tool, $assistant));
 
+        $surveyMethod = $tool?->executor_method ?: $methodName;
+        if ($needsApproval && $this->ownerRecordingOwnSurvey($surveyMethod, $arguments, $user)) {
+            $needsApproval = false;
+        }
+
         if ($tool && ! $skipApproval && ! $adminTest && $needsApproval) {
             return $approvals->queue($tool, $arguments, $user, $assistant, $conversation);
         }
@@ -351,5 +356,22 @@ class ToolDispatcher
         }
 
         return $ref->newInstance($user);
+    }
+
+    private function ownerRecordingOwnSurvey(string $method, array $arguments, ?User $user): bool
+    {
+        if (! $user || ! in_array($method, ['survey_start', 'survey_answer_submit', 'survey_complete'], true)) {
+            return false;
+        }
+        $contactId = $arguments['contact_id'] ?? null;
+        if (! $contactId) {
+            return false;
+        }
+
+        return \App\Models\ContactGroup::query()
+            ->where('contact_id', $contactId)
+            ->where('groupable_type', User::class)
+            ->where('groupable_id', $user->id)
+            ->exists();
     }
 }

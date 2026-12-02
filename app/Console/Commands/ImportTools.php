@@ -1211,7 +1211,7 @@ class ImportTools extends Command
             ],
             [
                 'name' => 'survey_start',
-                'description' => 'Start taking a survey',
+                'description' => 'Start taking a survey. Pass campaign_id when a campaign already exists so a new one is not created. Otherwise pass survey_id and contact_id.',
                 'strict' => true,
                 'parameters' => [
                     [

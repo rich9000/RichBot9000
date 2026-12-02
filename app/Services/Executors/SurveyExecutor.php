@@ -894,13 +894,22 @@ class SurveyExecutor
                 if (! $owner) {
                     return ['success' => false, 'error' => 'Could not start this survey'];
                 }
-                $campaign = $this->makeCampaign($survey, [
-                    'survey_id' => $survey->id,
-                    'name' => 'Direct Survey - '.$survey->title,
-                    'description' => 'Campaign created automatically for direct survey access',
-                    'status' => 'active',
-                    'created_by' => $owner->id,
-                ]);
+                $campaign = SurveyCampaign::query()
+                    ->where('survey_id', $survey->id)
+                    ->where('created_by', $owner->id)
+                    ->whereIn('status', ['draft', 'pending', 'active'])
+                    ->whereDoesntHave('surveyContacts')
+                    ->latest('id')
+                    ->first();
+                if (! $campaign) {
+                    $campaign = $this->makeCampaign($survey, [
+                        'survey_id' => $survey->id,
+                        'name' => 'Direct Survey - '.$survey->title,
+                        'description' => 'Campaign created automatically for direct survey access',
+                        'status' => 'active',
+                        'created_by' => $owner->id,
+                    ]);
+                }
                 $surveyContact = $this->addContactToCampaign($campaign, $contact, $owner);
             } else {
                 return ['success' => false, 'error' => 'Provide campaign_contact_id, or campaign_id and contact_id, or survey_id and contact_id'];
@@ -1015,6 +1024,9 @@ class SurveyExecutor
             if ($interview) {
                 $data['interview'] = $interview;
             }
+            if (\App\Support\SurveyQuestionTypes::hasOtherOption($nextQuestion->options)) {
+                $data['other'] = 'Other needs the actual answer too. Submit it as Other: and their words, for example Other: chicken noodle soup.';
+            }
 
             return ['success' => true, 'data' => $data];
         } catch (Exception $e) {
@@ -1051,7 +1063,7 @@ class SurveyExecutor
             $surveyContact = $this->findCampaignSurveyContact($campaignId, $contactId, $ctx['campaign_contact_id']);
 
             if (!$surveyContact) {
-                return ['success' => false, 'error' => 'Contact not found in this campaign'];
+                return ['success' => false, 'error' => 'Contact '.$contactId.' is not on campaign '.$campaignId.'. Add them with survey_campaign_contacts_add, then call survey_start with that campaign_id and contact_id.'];
             }
 
             $surveyResponse = SurveyResponse::where('survey_campaign_id', $campaignId)
@@ -1084,15 +1096,22 @@ class SurveyExecutor
                     $answerText = \App\Support\SurveyQuestionTypes::answerText($answerData, $answerText);
                 }
             } elseif (is_string($answer)) {
-                $jsonAnswer = json_decode($answer, true);
-                if (json_last_error() === JSON_ERROR_NONE) {
-                    $answerData = $jsonAnswer;
-                    $answerText = \App\Support\SurveyQuestionTypes::answerText($answerData, $answer);
-                } elseif ($question->question_type === 'multiple_choice' && str_contains($answer, ',')) {
-                    $answerData = array_map('trim', explode(',', $answer));
-                    $answerText = $answer;
+                $other = \App\Support\SurveyQuestionTypes::otherText($question->options, $answer);
+                if ($other && in_array($question->question_type, ['single_choice', 'multiple_choice'], true)) {
+                    $answerText = $other;
+                    $detail = preg_replace('/^Other:\s*/', '', $other);
+                    $answerData = ['choice' => 'Other', 'other' => $detail === 'Other' ? '' : $detail];
                 } else {
-                    $answerText = $answer;
+                    $jsonAnswer = json_decode($answer, true);
+                    if (json_last_error() === JSON_ERROR_NONE && ! is_numeric($answer)) {
+                        $answerData = $jsonAnswer;
+                        $answerText = \App\Support\SurveyQuestionTypes::answerText($answerData, $answer);
+                    } elseif ($question->question_type === 'multiple_choice' && str_contains($answer, ',')) {
+                        $answerData = array_map('trim', explode(',', $answer));
+                        $answerText = $answer;
+                    } else {
+                        $answerText = $answer;
+                    }
                 }
             } elseif (is_array($answer)) {
                 $answerData = $answer;
@@ -1173,7 +1192,12 @@ class SurveyExecutor
                 'data' => [
                     'total_questions' => $totalQuestions,
                     'answered_questions' => $answeredQuestions,
-                    'progress_percentage' => $progress
+                    'progress_percentage' => $progress,
+                    'answers' => $answerRows->map(fn ($answer) => [
+                        'question_id' => (int) ($answer->survey_question_id ?: $answer->question_id),
+                        'answer_text' => $answer->answer_text,
+                        'answer_data' => $answer->answer_data,
+                    ])->values(),
                 ]
             ];
         } catch (Exception $e) {
@@ -1218,8 +1242,10 @@ class SurveyExecutor
                 'completed_at' => now()
             ]);
 
-            // Update contact status to completed
-            $surveyContact->update(['status' => 'completed']);
+            $surveyContact->update([
+                'status' => 'completed',
+                'completed_at' => $surveyContact->completed_at ?: now(),
+            ]);
 
             $campaign = SurveyCampaign::find($campaignId);
             if ($campaign) {
@@ -1252,33 +1278,49 @@ class SurveyExecutor
                 return ['success' => false, 'error' => 'Campaign not found'];
             }
 
-            // Get all answers for this campaign
             $answers = SurveyAnswer::where('survey_campaign_id', $campaignId)
-                ->with('contact:id,name,email')
+                ->with(['response.surveyContact.contactGroup.contact:id,email,phone'])
                 ->get()
-                ->groupBy('question_id');
+                ->groupBy(fn ($answer) => (int) ($answer->survey_question_id ?: $answer->question_id));
 
             $results = [];
             foreach ($campaign->survey->questions as $question) {
                 $questionAnswers = $answers->get($question->id, collect());
-                
+
                 $results[] = [
                     'question_id' => $question->id,
                     'question_text' => $question->question_text,
                     'question_type' => $question->question_type,
                     'total_responses' => $questionAnswers->count(),
-                    'answers' => $questionAnswers->map(function($answer) {
+                    'answers' => $questionAnswers->map(function ($answer) {
+                        $contact = $answer->response?->surveyContact?->contactGroup?->contact;
+                        $name = $answer->response?->surveyContact?->contactGroup?->name;
+
                         return [
-                            'contact' => $answer->contact,
+                            'contact' => $contact ? [
+                                'id' => $contact->id,
+                                'name' => $name,
+                                'email' => $contact->email,
+                            ] : null,
                             'answer_text' => $answer->answer_text,
                             'answer_data' => $answer->answer_data,
-                            'created_at' => $answer->created_at
+                            'created_at' => $answer->created_at,
                         ];
-                    })
+                    })->values(),
                 ];
             }
 
-            return ['success' => true, 'data' => $results];
+            $contacts = SurveyContact::where('survey_campaign_id', $campaignId)->get(['id', 'status', 'completed_at']);
+
+            return [
+                'success' => true,
+                'data' => $results,
+                'contacts' => $contacts->map(fn ($row) => [
+                    'id' => $row->id,
+                    'status' => $row->status,
+                    'completed_at' => optional($row->completed_at)->toIso8601String(),
+                ])->values(),
+            ];
         } catch (Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }

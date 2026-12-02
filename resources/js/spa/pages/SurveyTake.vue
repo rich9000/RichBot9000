@@ -13,6 +13,7 @@ const answers = ref({});
 const index = ref(0);
 const startedAt = ref(new Date().toISOString());
 const interviewDraft = ref('');
+const otherNotes = ref({});
 
 const questions = computed(() => survey.value?.questions || []);
 const visibleQuestions = computed(() => visibleFromAnswers(questions.value, answers.value));
@@ -103,6 +104,32 @@ watch(visibleQuestions, (list) => {
     }
 });
 
+function isOtherOption(option) {
+    return /^other$/i.test(String(option || '').trim());
+}
+
+function otherChosen(question) {
+    if (!question) {
+        return false;
+    }
+    const value = answers.value[question.id];
+    if (Array.isArray(value)) {
+        return value.some((option) => isOtherOption(option));
+    }
+    return isOtherOption(value);
+}
+
+function withOther(question, value) {
+    const note = String(otherNotes.value[question.id] || '').trim();
+    if (Array.isArray(value)) {
+        return value.map((option) => (isOtherOption(option) && note ? `Other: ${note}` : option));
+    }
+    if (isOtherOption(value) && note) {
+        return `Other: ${note}`;
+    }
+    return value;
+}
+
 function toggleChoice(id, option) {
     const currentValue = Array.isArray(answers.value[id]) ? [...answers.value[id]] : [];
     const at = currentValue.indexOf(option);
@@ -169,6 +196,9 @@ function currentValid() {
         return Boolean(state.done && (state.turns || []).length);
     }
     const value = answers.value[q.id];
+    if (otherChosen(q) && !String(otherNotes.value[q.id] || '').trim()) {
+        return false;
+    }
     if (Array.isArray(value)) {
         return value.length > 0;
     }
@@ -215,7 +245,7 @@ async function submit() {
                     answer_data: { mode: q.question_type, turns },
                 };
             }
-            const value = answers.value[q.id];
+            const value = withOther(q, answers.value[q.id]);
             if (Array.isArray(value)) {
                 return { question_id: q.id, answer_text: value.join(', '), answer_data: value };
             }
@@ -315,6 +345,10 @@ async function submit() {
                             {{ option }}
                         </label>
                     </div>
+                    <label v-if="otherChosen(current)" class="rb-field" style="margin-top:.75rem">
+                        What did you mean by Other?
+                        <input v-model="otherNotes[current.id]" class="rb-input" type="text" placeholder="chicken noodle soup">
+                    </label>
                     <div v-else-if="current.question_type === 'rating'" class="rb-take-choices rb-take-rating">
                         <label v-for="n in ratingValues(current)" :key="n" class="rb-switch">
                             <input v-model="answers[current.id]" type="radio" :value="String(n)"> {{ n }}

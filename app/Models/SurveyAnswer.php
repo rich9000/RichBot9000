@@ -28,21 +28,6 @@ class SurveyAnswer extends Model
     }
 
     /**
-     * Get the contact that owns the answer through the response.
-     */
-    public function contact()
-    {
-        return $this->hasOneThrough(
-            Contact::class,
-            SurveyResponse::class,
-            'id', // Foreign key on survey_responses table
-            'id', // Foreign key on contacts table
-            'survey_response_id', // Local key on survey_answers table
-            'survey_contact_id' // Local key on survey_responses table
-        )->through('surveyContact.contactGroup');
-    }
-
-    /**
      * Get the question that owns the answer.
      */
     public function question()

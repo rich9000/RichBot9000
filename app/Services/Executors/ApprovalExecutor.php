@@ -35,34 +35,35 @@ class ApprovalExecutor
 
     public function approval_list($arguments): array
     {
-        if (! $this->assistant) {
-            return ['success' => true, 'pending' => []];
-        }
         $conversationOnly = (bool) ($arguments['conversation_only'] ?? false);
 
         return [
             'success' => true,
+            'approve_url' => url('/app/approvals'),
             'pending' => app(ToolApprovalService::class)->listFor(
                 $this->user,
                 $this->conversation,
                 $conversationOnly,
-                $this->assistant
+                null
             ),
         ];
     }
 
     public function approval_check($arguments): array
     {
-        if (! $this->assistant) {
-            return ['success' => true, 'pending_approval' => false, 'message' => 'No matching approval found.'];
-        }
-
-        return app(ToolApprovalService::class)->check(
+        $service = app(ToolApprovalService::class);
+        $result = $service->check(
             $this->user,
             $this->conversation,
             $this->id($arguments),
             $this->assistant
         );
+        if ($this->id($arguments) && empty($result['approval_id']) && empty($result['pending_approval'])) {
+            $result = $service->check($this->user, $this->conversation, $this->id($arguments), null);
+        }
+        $result['approve_url'] = url('/app/approvals');
+
+        return $result;
     }
 
     public function approval_approve($arguments): array
